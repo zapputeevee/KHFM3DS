@@ -2,6 +2,8 @@
 
 An unofficial fan port of **Kingdom Hearts Final Mix** (PS2) to the New Nintendo 3DS. Beta.
 
+**Download: [Beta 2 (build 57)](https://github.com/zapputeevee/KHFM3DS/releases/tag/v0.2.0-beta.2).** Please do not use Beta 1 any more: it can stand still for good in the last fight.
+
 It is not made, approved or supported by Disney or Square Enix. Kingdom Hearts, its name, its logo and everything in the game belong to them.
 
 ## No game data
@@ -14,7 +16,7 @@ for one, and do not post one, or files made from one, in the issues.
 | | |
 |---|---|
 | Title, menus, saving, rooms, fights, scenes, films, sound | run |
-| Speed | The aim is 30 pictures a second everywhere. Most rooms hold it. Busy places can still dip below it: Traverse Town's First District with a fight in it, Kurt Zisa, and the last rooms of the End of the World |
+| Speed | The aim is 30 pictures a second everywhere. Most rooms hold it. Busy places can still dip below it: Traverse Town's First District with a fight in it, the second part of Clayton's fight, Kurt Zisa, and the last rooms of the End of the World |
 | Start to finish | Not played through on a console yet. In the emulator the story's bosses have been beaten one by one, each started at its own point of the story, and the scenes after them have played, up to the end of the game |
 | Discs | The English fan patch is tested. The Japanese original and the Portuguese and Spanish patches are recognised, not tested |
 | Known faults | None that stops the game is known. Up to build 54 (Beta 1 is build 53) the game could stand still in the last fight, the World of Chaos: use Beta 2. The load menu opens on the newest save since build 54; that has only been seen in the emulator so far, so look at the slot before you load or save |
