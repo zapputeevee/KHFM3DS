@@ -1,4 +1,4 @@
-KINGDOM HEARTS FINAL MIX 3D - BETA 1 (build 53)
+KINGDOM HEARTS FINAL MIX 3D - BETA 1 (build 55)
 An unofficial fan port. Not made or approved by Disney or Square Enix.
 
 WHAT YOU NEED
@@ -17,8 +17,8 @@ HOW TO INSTALL
 GOOD TO KNOW
 - START during a scene opens a pause menu where you can skip it.
 - Your saves are in /3ds/kh1/mc0/. Copy that folder now and then. It is a beta.
-- The load menu may open on the first save, not the newest. Look at the slot before
-  you load or save.
+- The load menu should open on your newest save. Look at the slot before you load or
+  save all the same: this is new and has not been tried on a console yet.
 - Keep at least 10 MB free on the SD card. Without room for a new save the game says
   that it could not save, and your old save stays.
 - The 3D effect is not used.
@@ -28,8 +28,9 @@ WHAT IS NOT FINISHED
   the First District with a fight in it, Kurt Zisa, and the last rooms of the
   End of the World.
 - Nobody has played it from start to finish on a console yet.
-- Olympus Coliseum, with the English patch: the Guard Armor's feet stand still in one
-  match of the cups.
+- The party menu with a guest (the Beast, for one): the still picture behind the figures
+  is partly scrambled, and the menu runs below 30.
+- If you have an older beta: up to build 54 the game could stand still in the last fight.
 
 IF SOMETHING GOES WRONG
 1. Write down where you were and what you were doing.

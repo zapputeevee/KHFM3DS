@@ -15,9 +15,9 @@ for one, and do not post one, or files made from one, in the issues.
 |---|---|
 | Title, menus, saving, rooms, fights, scenes, films, sound | run |
 | Speed | The aim is 30 pictures a second everywhere. Most rooms hold it. Busy places can still dip below it: Traverse Town's First District with a fight in it, Kurt Zisa, and the last rooms of the End of the World |
-| Start to finish | Not played through on a console yet. The final boss and the scenes after it have been seen in the emulator |
+| Start to finish | Not played through on a console yet. In the emulator the story's bosses have been beaten one by one, each started at its own point of the story, and the scenes after them have played, up to the end of the game. Of the last fight's stages the second has not been won in a test yet |
 | Discs | The English fan patch is tested. The Japanese original and the Portuguese and Spanish patches are recognised, not tested |
-| Known faults | The Guard Armor's feet stand still in one match of the Olympus Coliseum's cups with the English patch, which has lost their two scripts. The load menu may open on the first save, not the newest: look at the slot before you load or save |
+| Known faults | None that stops the game is known. Up to build 54 the game could stand still in the last fight, the World of Chaos: use build 55 or later. In the party menu with a guest (the Beast, for one) the still picture behind the figures is partly scrambled, and the menu runs below 30. The load menu opens on the newest save since build 54; that has only been seen in the emulator so far, so look at the slot before you load or save |
 | Consoles | New 3DS, New 3DS XL and New 2DS XL. The old 3DS and 2DS do not work: the game needs the New models' memory and processor |
 
 ## Playing
