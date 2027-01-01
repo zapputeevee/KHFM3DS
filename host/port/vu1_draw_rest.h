@@ -663,53 +663,81 @@ static u32 ndr_1920_build(u32 num, u32 (*ob)[4], u32 *nrec_o, s32 *last) {
         ob[rq][3] = par;
         rq++;
         o += 2;
-        for (j = 0; j < nv; j++, o += 3) {
-            const u32 *n = R1920(o), *p = R1920(o + 1);
-            u32 sl = (n[3] & 0xFFFF) == 0 ? 0 : (n[3] & 0xFFFF) == 1 ? 1 : 2, bad = 0;
-            const f32 (*m)[4];
-            f32 x = fin(p[0]), y = fin(p[1]), z = fin(p[2]), c[4], q, sx, sy, st, tt;
-            if (cur[sl] < 0) { /* the slot's matrix as the registers hold it now */
-                if (nmat == KH1_NAT_MATS) return 0;
-                for (k = 0; k < 4; k++) memcpy(nd_mat[nmat][k], vf[base[sl] + k], 16);
-                ndr_19num(nmat);
-                cur[sl] = (s32)nmat++;
+        {
+            /* 2027-01-01: the run's words in one piece (but where VU memory wraps), the slot's numbers taken again only when the slot changes, and the questions
+             * asked of the numbers' bits: a comparison of the VFP's stops the ARM11 each time (4,500 vertices a picture in Clayton's fight) */
+            const u32 (*v)[4] = (const u32 (*)[4])&R1920(o);
+            static u32 wrap[DATA_QW][4];
+            f32 m00 = 0, m01 = 0, m03 = 0, m10 = 0, m11 = 0, m13 = 0, m20 = 0, m21 = 0, m23 = 0, m30 = 0, m31 = 0, m33 = 0;
+            s32 have = -2; /* (-1: a slot with no matrix yet) */
+            if (((top + o) & (DATA_QW - 1)) + nv * 3 > DATA_QW) {
+                for (j = 0; j < nv * 3; j++) memcpy(wrap[j], R1920(o + j), 16);
+                v = (const u32 (*)[4])wrap;
             }
-            if (p[3] != 0x3F800000u) return 0; /* (w 1, as P18's: the shader's) */
-            m = (const f32 (*)[4])ndr_19m[cur[sl]];
-            /* MULAX / MADDAY / MADDAZ / MADDW, w being 1 */
-            c[0] = ((m[0][0] * x + m[1][0] * y) + m[2][0] * z) + m[3][0];
-            c[1] = ((m[0][1] * x + m[1][1] * y) + m[2][1] * z) + m[3][1];
-            c[3] = ((m[0][3] * x + m[1][3] * y) + m[2][3] * z) + m[3][3];
-            if (num == 20 && !(c[3] - 1.0f >= 0.0f)) /* (P20: w < 1, the MAC sign of w - 1) */
-                bad = 1;
-            else if (!(c[3] > 0.0f) || c[3] - c[3] != 0.0f)
-                return 0;
-            q = bad ? 0.0f : 1.0f / c[3];
-            sx = (c[0] * q - c0) * kx;
-            sy = (c[1] * q - c1) * ky;
-            st = sx + 0.5f;
-            tt = sy + 0.5f;
-            if (num == 20 && !bad) { /* CLIPW of (S - 0.5, T - 0.5) against 0.5 */
-                f32 ds = st - 0.5f, dt = tt - 0.5f;
-                bad = !(ds <= 0.5f && ds >= -0.5f && dt <= 0.5f && dt >= -0.5f);
-            }
-            ob[rq][0] = p[0];
-            ob[rq][1] = p[1];
-            ob[rq][2] = p[2];
-            ob[rq][3] = bad ? NDR_DROP : (u32)cur[sl];
-            if (bad) {
-                ob[rq + 1][0] = ob[rq + 1][1] = 0;
-                ob[rq + 1][2] = 0x3F800000u;
+            for (j = 0; j < nv; j++, v += 3) {
+                const u32 *p = v[1];
+                u32 (*out)[4] = &ob[rq], sl = v[0][3] & 0xFFFF;
+                f32 x, y, z, c0v, c1v, c3v, q, st, tt, *f;
+                Fu wb, lb, sb, tb;
+                s32 at;
+                sl = sl < 2 ? sl : 2;
+                at = cur[sl];
+                if (at != have) {
+                    const f32 (*m)[4];
+                    if (at < 0) { /* the slot's matrix as the registers hold it now */
+                        if (nmat == KH1_NAT_MATS) return 0;
+                        for (k = 0; k < 4; k++) memcpy(nd_mat[nmat][k], vf[base[sl] + k], 16);
+                        ndr_19num(nmat);
+                        at = cur[sl] = (s32)nmat++;
+                    }
+                    have = at;
+                    m = (const f32 (*)[4])ndr_19m[at];
+                    m00 = m[0][0]; m01 = m[0][1]; m03 = m[0][3];
+                    m10 = m[1][0]; m11 = m[1][1]; m13 = m[1][3];
+                    m20 = m[2][0]; m21 = m[2][1]; m23 = m[2][3];
+                    m30 = m[3][0]; m31 = m[3][1]; m33 = m[3][3];
+                }
+                if (p[3] != 0x3F800000u) return 0; /* (w 1, as P18's: the shader's) */
+                x = fin(p[0]);
+                y = fin(p[1]);
+                z = fin(p[2]);
+                /* MULAX / MADDAY / MADDAZ / MADDW, w being 1 */
+                c0v = ((m00 * x + m10 * y) + m20 * z) + m30;
+                c1v = ((m01 * x + m11 * y) + m21 * z) + m31;
+                c3v = ((m03 * x + m13 * y) + m23 * z) + m33;
+                rq += 2;
+                out[0][0] = p[0];
+                out[0][1] = p[1];
+                out[0][2] = p[2];
+                out[0][3] = (u32)at;
+                out[1][3] = 0;
+                wb.f = c3v;
+                if (num == 20) {
+                    lb.f = c3v - 1.0f;
+                    if (lb.u > 0x7F800000u && lb.u != 0x80000000u) goto bad; /* (P20: w < 1, the MAC sign of w - 1; or no number) */
+                } else if ((s32)wb.u <= 0)
+                    return 0;
+                if ((wb.u & 0x7F800000u) == 0x7F800000u) return 0;
+                q = 1.0f / c3v;
+                st = (c0v * q - c0) * kx + 0.5f;
+                tt = (c1v * q - c1) * ky + 0.5f;
+                if (num == 20) { /* CLIPW of (S - 0.5, T - 0.5) against 0.5 */
+                    sb.f = st - 0.5f;
+                    tb.f = tt - 0.5f;
+                    if ((sb.u & 0x7FFFFFFFu) > 0x3F000000u || (tb.u & 0x7FFFFFFFu) > 0x3F000000u) goto bad;
+                }
+                f = (f32 *)out[1];
+                f[0] = st * c3v;
+                f[1] = tt * c3v;
+                f[2] = c3v;
+                continue;
+            bad:
+                out[0][3] = NDR_DROP;
+                out[1][0] = out[1][1] = 0;
+                out[1][2] = 0x3F800000u;
                 drop++;
-            } else {
-                f32 t3[3];
-                t3[0] = st * c[3];
-                t3[1] = tt * c[3];
-                t3[2] = c[3];
-                memcpy(ob[rq + 1], t3, 12);
             }
-            ob[rq + 1][3] = 0;
-            rq += 2;
+            o += nv * 3;
         }
         nrec++;
     }

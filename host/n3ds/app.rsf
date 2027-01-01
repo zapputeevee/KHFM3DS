@@ -107,6 +107,7 @@ AccessControlInfo:
     GetThreadContext: 59
     Break: 60
     OutputDebugString: 61
+    ControlPerformanceCounter: 62
   ServiceAccessControl:
     - csnd:SND
     - dsp::DSP

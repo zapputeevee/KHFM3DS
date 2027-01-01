@@ -3221,6 +3221,10 @@ static __inline__ void pc_tri(const PcK *k, u32 prim, const KH1GpuVert *a, const
         f32 x2 = w[2].x - w[0].x, y2 = w[2].y - w[0].y, z2 = w[2].z - w[0].z;
         f32 det = x1 * y2 - x2 * y1, lift = 3.0f * k->zs;
         u32 i;
+#ifdef KH1_N3DS /* (a sprite that faces the camera, as every spark does: its two slopes are 0, and 0 over anything adds nothing) */
+        if (z1 == 0.0f && z2 == 0.0f) ;
+        else
+#endif
         if ((det < 0.0f ? -det : det) > 1e-6f) {
             f32 la = (z1 * y2 - z2 * y1) / det, lb = (x1 * z2 - x2 * z1) / det;
             lift += ((la < 0.0f ? -la : la) + (lb < 0.0f ? -lb : lb)) * k->px;
@@ -4171,6 +4175,34 @@ typedef s32 pn_v4i __attribute__((vector_size(16)));
 typedef u32 pn_v4u __attribute__((vector_size(16)));
 u32 kh1_pipes_pn_conv_n, kh1_pipes_pn_conv_bad;
 extern int kh1_pppnat;
+#ifdef KH1_N3DS
+/* 2027-01-01: for a processor without vectors, where the form below went through memory lane by lane (1,491 sparks a picture, 1,070 cycles each in
+ * pn_strip): pc_vert's steps with its constants kept at hand */
+__attribute__((hot)) static void pn_conv(const PcK *k, const KH1GsVert *a, u32 n, KH1GpuVert *g) {
+    const s32 ofx = k->ofx - 8, ofy = k->ofy - 8;
+    const f32 ox = k->ox, oy = k->oy, scale = k->scale, zs = k->zs, by = 0.0625f;
+    const u32 zmax = k->zmax, fst = k->fst;
+    for (; n; n--, a++, g++) {
+        const u32 xy = a->xy, zz = a->z;
+        const f32 x = (f32)((s32)(xy & 0xFFFF) - ofx), y = (f32)((s32)(xy >> 16) - ofy);
+        u32 *o = (u32 *)(void *)g;
+        g->x = (x * by + ox) * scale;
+        g->y = (y * by + oy) * scale;
+        g->z = (f32)(zz > zmax ? zmax : zz) * zs;
+        if (fst) {
+            g->s = (f32)(a->uv & 0x3FFF) * k->su;
+            g->t = (f32)(a->uv >> 16 & 0x3FFF) * k->sv;
+            g->q = 1.0f;
+        } else {
+            const u32 *f = (const u32 *)(const void *)&a->s;
+            const u32 s = f[0], t = f[1], q = f[2];
+            o[3] = s; o[4] = t; o[5] = q;
+        }
+        o[6] = a->rgba;
+        o[7] = a->f & 0xFF;
+    }
+}
+#else
 static void pn_conv(const PcK *k, const KH1GsVert *a, u32 n, KH1GpuVert *g) {
     u32 i, j;
     for (i = 0; i + 4 <= n; i += 4) {
@@ -4208,6 +4240,7 @@ static void pn_conv(const PcK *k, const KH1GsVert *a, u32 n, KH1GpuVert *g) {
     }
     for (; i < n; i++) pc_vert(k, &a[i], &g[i]);
 }
+#endif
 u32 kh1_pipes_pn_strips;
 static u32 pn_strip(u32 prim, const u32 *q, u32 n, u32 nq, u32 *d, s32 *s) {
     u32 *m = d, *o = pg_buf + pg_qw * 4, *sig;
@@ -4505,6 +4538,7 @@ u32 kh1_pipes_np_no[8];
 #define NP_CK 96u
 int kh1_pipes_np_dry;
 static KH1GpuVert *np_ck_v;
+static int np_ck_kind = 1; /* the open run's kind the vertices were made for: 1 sprites, 2 strips of four corners */
 /* step 0 what the recorder has bound and done, before; 1 after the record of cnt sprites went the whole way: 1 when they put a
  * state, looked a texture up, bound a palette or made other vertices; moved: its registers moved and came back, so the run was put */
 int kh1_pipes_np_ck(int step, u32 cnt, int moved) {
@@ -4514,11 +4548,22 @@ int kh1_pipes_np_ck(int step, u32 cnt, int moved) {
                           (u32)oc_ok, last_scissor[0], last_scissor[1], tex_look, kh1_recq_puts };
     u32 i;
     if (!step) { memcpy(was, now, sizeof was); r = last_r; return 0; }
-    if (memcmp(was, now, 15 * sizeof was[0]) || memcmp(&r, &last_r, sizeof r)) return 1;
-    if (now[15] - was[15] > (moved || pg_cnt <= cnt ? 1u : 0u)) return 1;
-    if (pg_kind != 1 || pg_cnt < cnt) { kh1_pipes_np_no[5]++; return 0; } /* (the run was full between them) */
-    for (i = 0; i < cnt; i++)
-        if (memcmp(pg_buf + (pg_qw - (cnt - i) * (1 + 6 * GC_GQ) + 1) * 4, np_ck_v + i * 6, 6 * sizeof *np_ck_v)) return 1;
+    if (memcmp(was, now, 15 * sizeof was[0]) || memcmp(&r, &last_r, sizeof r) || now[15] - was[15] > (moved || pg_cnt <= cnt ? 1u : 0u)) { /* (and told which) */
+        static u32 told;
+        if (told++ < 24) {
+            printf("kh1-np: check: the recorder's:");
+            for (i = 0; i < 16; i++) if (now[i] != was[i]) printf(" [%u] %x -> %x", i, was[i], now[i]);
+            printf("; registers %s; the open run's kind %u, %u in it, %u qwords\n", memcmp(&r, &last_r, sizeof r) ? "moved" : "the same", (u32)pg_kind, pg_cnt, pg_qw);
+        }
+        return 1;
+    }
+    if (pg_kind != np_ck_kind || pg_cnt < cnt) { kh1_pipes_np_no[5]++; return 0; } /* (the run was full between them) */
+    for (i = 0; i < cnt; i++) /* (a strip's chunk has a qword of signatures as well) */
+        if (memcmp(pg_buf + (pg_qw - (cnt - i) * ((u32)np_ck_kind + 6 * GC_GQ) + (u32)np_ck_kind) * 4, np_ck_v + i * 6, 6 * sizeof *np_ck_v)) {
+            static u32 told;
+            if (told++ < 8) printf("kh1-np: check: other vertices, kind %d\n", np_ck_kind);
+            return 1;
+        }
     return 0;
 }
 /* the records after t (which just went the whole way, its last sprite in the open run) that only add their sprites: their
@@ -4533,6 +4578,7 @@ u32 kh1_pipes_np_run(const u32 *t, const u32 *d, u32 n, int clut, const u32 **la
     if (clut && !clut_again(s[0], s[1])) { kh1_pipes_np_no[1]++; return 0; }
     if (!np_k(&pg_vc, &k)) { kh1_pipes_np_no[2]++; return 0; }
     if (kh1_pipes_np_dry) {
+        np_ck_kind = 1;
         if (!np_ck_v && !(np_ck_v = (KH1GpuVert *)malloc(NP_CK * 6 * sizeof *np_ck_v))) return 0;
         return np_loop(&k, t, d, n, np_ck_v, NP_CK * 6, last, cnt, recs);
     }
@@ -4543,6 +4589,100 @@ u32 kh1_pipes_np_run(const u32 *t, const u32 *d, u32 n, int clut, const u32 **la
     kh1_cmd_prims_put(rec, &last_d, 0, 6, *cnt);
     kh1_pipes_gc_prims += *cnt;
     kh1_pipes_ps_n += *cnt;
+    kh1_pipes_pg_prims += *cnt;
+    if (k.lift) kh1_vertex_lifted += 2 * *cnt;
+    if (clut) {
+        kh1_pipes_clop[2][0] += *cnt;
+        kh1_pipes_clop[2][1] += *cnt;
+        kh1_pipes_clut_n += *cnt;
+        kh1_pipes_cls_n[0][cls_clut(s[0], s[1])] += *cnt;
+        kh1_pipes_clut_skipped += *cnt;
+        kh1_pipes_so_n[1] += *cnt;
+    }
+    return q;
+}
+/* 2027-01-01: the same for the four-cornered ones (KH1_NP_QUADS: a spark, 1,491 a picture over the sand of Agrabah, each a record of its own and 19 us here): TEX0 and
+ * ALPHA, then four corners [S T Q RGBA] [X Y Z F], the first two of them only queued (ADC).  Their two triangles as pn_strip and pc_tri make them, where the
+ * recorder would copy them */
+static __inline__ __attribute__((always_inline)) void np_quad(const NpK *k, const PcK *pk, u32 prim, const u32 *e, KH1GpuVert *g) {
+    KH1GpuVert p[4];
+    const u32 iip = prim >> 3 & 1, zs0 = e[4 + 6] >> 4 & 0xFFFFFF;
+    u32 i, flat = 1;
+    for (i = 0; i < 4; i++) {
+        const u32 *a = e + 4 + i * 8, zi = a[6] >> 4 & 0xFFFFFF;
+        u32 *o = (u32 *)(void *)&p[i];
+        flat &= zi == zs0;
+        p[i].x = (f32)((s32)((a[4] + k->xs) & 0xFFFF) + k->ax) * k->sc;
+        p[i].y = (f32)((s32)(a[5] & 0xFFFF) + k->ay) * k->sc;
+        p[i].z = (f32)(zi > k->zmax ? k->zmax : zi) * k->zs;
+        o[3] = a[0], o[4] = a[1], o[5] = a[2], o[6] = a[3];
+        o[7] = a[7] >> 4 & 0xFF;
+    }
+    if (!flat) {
+        pc_tri(pk, prim, &p[0], &p[1], &p[2], g);
+        pc_tri(pk, prim, &p[1], &p[2], &p[3], g + 3);
+        return;
+    }
+    if (k->lift) { /* (one depth: both triangles are flat, kh1_vertex_lift adds its three steps alone) */
+        f32 z = p[0].z;
+        z = z + k->up > k->ztop ? k->ztop : z + k->up;
+        p[0].z = p[1].z = p[2].z = p[3].z = z;
+    }
+    g[0] = p[0], g[1] = p[1], g[2] = p[2], g[3] = p[1], g[4] = p[2], g[5] = p[3];
+    if (!iip) { /* (the colour of the corner that drew) */
+        const u32 c = e[4 + 16 + 3], d = e[4 + 24 + 3];
+        memcpy(g[0].rgba, &c, 4), memcpy(g[1].rgba, &c, 4);
+        memcpy(g[3].rgba, &d, 4), memcpy(g[4].rgba, &d, 4);
+    }
+}
+static __attribute__((noinline, hot)) u32 nq_loop(const NpK *k, const PcK *pk, u32 prim, const u32 *t, const u32 *d, u32 n, KH1GpuVert *o, u32 room, const u32 **last, u32 *cnt, u32 *recs) {
+    const u32 npre = t[11] & 0xFF, npost = t[11] >> 8 & 0xFF, *tp = t + 12 + npre * 4 + t[10] * 36;
+    const u32 s0 = tp[-36], s1 = tp[-35], s2 = tp[-34], s3 = tp[-33];
+    u32 left = n, i, j, c, m, ne = 12 + npre * 4;
+    *cnt = *recs = 0;
+    while (left) {
+        const u32 *e = d + ne;
+        KH1GpuVert *g = o;
+        c = d[0], m = d[10];
+        if (c >= left || d[1] != t[1] || d[4] != c - 1 || m - 1 >= 2048 || 3 + npre + m * 9 + npost != c + 1 || m * 6 > room) break;
+        for (i = 5; i < ne; i++) if (d[i] != t[i] && i != 10) goto out;
+        for (j = 0; j < m; j++, e += 36, g += 6) {
+            if (e[0] != s0 || e[1] != s1 || e[2] != s2 || e[3] != s3 || !(e[11] & e[19] & 0x8000) || (e[27] | e[35]) & 0x8000) goto out;
+            np_quad(k, pk, prim, e, g);
+        }
+        for (i = 0; i < npost * 4; i++) if (e[i] != tp[i]) goto out;
+        *last = d;
+        *cnt += m;
+        ++*recs;
+        o = g, room -= m * 6;
+        d += (c + 1) * 4, left -= c + 1;
+    }
+out:
+    return n - left;
+}
+u32 kh1_pipes_nq_run(const u32 *t, const u32 *d, u32 n, int clut, const u32 **last, u32 *cnt, u32 *recs) {
+    const u32 prim = t[9] >> 16 & 0x7FF, *s = t + 12 + (t[11] & 0xFF) * 4;
+    KH1GpuVert *o;
+    u32 room, q;
+    NpK k;
+    PcK pk;
+    if (kh1_recq_on || pg_kind != 2 || pg_rungr || pg_gr || pg_prim != prim || tex_look || kh1_gsmem_ot || kh1_pipes_pppconv != 1 ||
+        kh1_pipes_pppgpu != 1 || pp_in) { kh1_pipes_np_no[0]++; return 0; }
+    if (clut && !clut_again(s[0], s[1])) { kh1_pipes_np_no[1]++; return 0; }
+    if (!np_k(&pg_vc, &k)) { kh1_pipes_np_no[2]++; return 0; }
+    pc_k(&pg_vc, &pk);
+    if (kh1_pipes_np_dry) {
+        np_ck_kind = 2;
+        if (!np_ck_v && !(np_ck_v = (KH1GpuVert *)malloc(NP_CK * 6 * sizeof *np_ck_v))) return 0;
+        return nq_loop(&k, &pk, prim, t, d, n, np_ck_v, NP_CK * 6, last, cnt, recs);
+    }
+    pg_flush();
+    if (!kh1_cmd_prims_ok(rec, &last_d, &last_p) || !(o = kh1_cmd_prims_at(rec, &room))) { kh1_pipes_np_no[3]++; return 0; }
+    q = nq_loop(&k, &pk, prim, t, d, n, o, room, last, cnt, recs);
+    if (!q) { kh1_pipes_np_no[4]++; return 0; }
+    kh1_cmd_prims_put(rec, &last_d, 0, 3, 2 * *cnt);
+    kh1_pipes_gc_strips += *cnt;
+    kh1_pipes_gc_tris += 2 * *cnt;
     kh1_pipes_pg_prims += *cnt;
     if (k.lift) kh1_vertex_lifted += 2 * *cnt;
     if (clut) {

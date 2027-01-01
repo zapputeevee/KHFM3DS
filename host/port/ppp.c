@@ -123,6 +123,31 @@ void kh1_ppp_barrier(void) {
     kh1_ppp_batches+=batch.batches-before;
     flushing=0;
 }
+#ifdef KH1_N3DS
+/* 2027-01-01: kh1_ppp_capture for a chain of one tag whose maker knows it to be whole: he writes the packet where the batch would copy it to (the address given: its
+ * first qword, the chain's tag, becomes the record's head), and says how long it is.  need: the most qwords it can be.  0: not now, by a chain then, which finds out why */
+u32 kh1_ppp_open(u32 tadr,u32 need) {
+    if(!kh1_pppnative || !__atomic_load_n(&owner_bound,__ATOMIC_ACQUIRE) || !is_owner())return 0;
+    if(!depth || flushing || !batch.direct || !kh1_dma_ppp_eligible(tadr))return 0;
+    if(need>batch.scratch_capacity)return 0;
+    if(need+1>batch.capacity-batch.used) { /* (no room: what is there goes off, as in chain_direct) */
+        const u32 before=batch.batches;
+        flushing=1;
+        kh1_ppp_batch_flush(&batch);
+        flushing=0;
+        kh1_ppp_batches+=batch.batches-before;
+        if(need+1>batch.capacity-batch.used)return 0;
+    }
+    return (u32)(unsigned long)(batch.data+batch.used*4);
+}
+void kh1_ppp_close(u32 tadr,u32 sender,u32 qw) {
+    u32 *h=batch.data+batch.used*4;
+    h[0]=qw;h[1]=sender;h[2]=tadr;h[3]=0;
+    batch.used+=qw+1;batch.sends++;batch.qwords+=qw;
+    kh1_ppp_sends++;kh1_ppp_qwords+=qw;
+    if(kh1_dma_after_send)kh1_dma_after_send(tadr);
+}
+#endif
 int kh1_ppp_capture(int ch,u32 chcr,u32 tadr,KH1PppWhere where) {
     u32 before,qwords;
     int accepted;

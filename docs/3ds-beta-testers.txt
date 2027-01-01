@@ -1,4 +1,4 @@
-KINGDOM HEARTS FINAL MIX 3D - BETA 2 (build 57)
+KINGDOM HEARTS FINAL MIX 3D - BETA 3 (build 59)
 An unofficial fan port. Not made or approved by Disney or Square Enix.
 
 WHAT YOU NEED
@@ -21,7 +21,22 @@ GOOD TO KNOW
   save all the same: this is new and has not been tried on a console yet.
 - Keep at least 10 MB free on the SD card. Without room for a new save the game says
   that it could not save, and your old save stays.
-- The 3D effect is not used.
+- Stereo 3D: raise the 3D slider (New 3DS and New 3DS XL; the New 2DS XL has no 3D
+  screen). The console then draws every picture twice, so busy places get slower. With
+  the slider down it costs nothing.
+
+NEW SINCE BETA 2 (build 57)
+- Stereo 3D with the slider. (Asked for on GitHub.) It has only been checked in an
+  emulator, eye by eye: please tell us how the depth looks on a real 3D screen.
+- When a boss is beaten, the picture blurs again as on the PS2. (Reported on GitHub.
+  Thank you!)
+- The fights inside Monstro, the tiger's head in the Cave of Wonders and Hook need less
+  work from the console. Measured in an emulator so far.
+- A scene on Destiny Islands could stop the game when it hid a companion. A test found
+  it; nobody has reported it.
+- In the emulator Azahar, a texture was damaged now and then: the emulator copies one
+  rare shape too far. The game works around it. Consoles were not affected.
+- Your saves stay. Install the new kh1-3ds.cia over the old one.
 
 NEW SINCE BETA 1 (build 53)
 - The game no longer stands still in the last fight, the World of Chaos. Please replace
@@ -31,12 +46,12 @@ NEW SINCE BETA 1 (build 53)
 - The party menu with a guest shows its background again and is no longer slow.
 - Olympus Coliseum, with the English patch: the Guard Armor's feet fight again.
 - The second part of Clayton's fight in the Deep Jungle runs smoother (measured in an emulator so far).
-- Your saves stay. Install the new kh1-3ds.cia over the old one.
 
 WHAT IS NOT FINISHED
 - The aim is 30 pictures a second everywhere. Busy places can still dip below it:
   the First District with a fight in it, the second part of Clayton's fight, Kurt Zisa,
-  and the last rooms of the End of the World.
+  and the last rooms of the End of the World. A player has reported drops on Destiny
+  Islands, near the tree house and in the sword fight with Riku: still being worked on.
 - Nobody has played it from start to finish on a console yet.
 
 IF SOMETHING GOES WRONG

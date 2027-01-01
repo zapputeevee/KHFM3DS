@@ -38,6 +38,30 @@ index d5420065..28c64486 100644
 +#endif
 +
  #endif /* KH1_VM_VM_OBJ_H */
+diff --git a/src/ai/partyai.c b/src/ai/partyai.c
+index bb5d64b4..ecfd6c85 100644
+--- a/src/ai/partyai.c
++++ b/src/ai/partyai.c
+@@ -336,6 +336,7 @@ typedef struct { u8 pad[0x34]; f32 f34; Flg64 f38; u8 pad40[0xC]; s32 w4C; u8 pa
+ typedef struct { u8 pad[0x130]; Sub130 *p130; u8 pad134[0x10]; Sub144 *p144; u8 pad148[0x1C]; s32 w164; } Obj71F;
+ void func_00171f58(Obj71F *o) {
+     Sub144 *s = o->p144;
++    if (!s) return; /* port (2027-01-01): a scene hides a companion that has no such data yet (Destiny Islands 1,0); the PS2 reads and writes the lowest memory there, the 3DS stops */
+     if ((s32)(s->f38.d >> 6) & 1) {
+         o->p130->f18 = s->f34;
+         s->f38.d &= ~0x40;
+@@ -348,8 +349,10 @@ void func_00171f58(Obj71F *o) {
+ void func_00171fa0(Obj71F *o) {
+     if ((u16)(o->p130->h4C - 1) < 2) {
+         Sub144 *s = o->p144;
+-        s32 save = s->w4C;
++        s32 save;
+         s32 r, v, w;
++        if (!s) return; /* port: as above */
++        save = s->w4C;
+         s->w4C = -1;
+         v = o->w164;
+         w = v;
 diff --git a/src/camera/fieldcam.c b/src/camera/fieldcam.c
 index 64afec0f..beece17c 100644
 --- a/src/camera/fieldcam.c
@@ -1140,7 +1164,7 @@ index 96837f57..e04f9faf 100644
          break;
      }
 diff --git a/src/ppp/kemdl.nostrict.c b/src/ppp/kemdl.nostrict.c
-index e58a3102..2e7832ae 100644
+index e58a3102..429e7587 100644
 --- a/src/ppp/kemdl.nostrict.c
 +++ b/src/ppp/kemdl.nostrict.c
 @@ -380,6 +380,89 @@ void func_001aa750(u8 *, s32, s32, s32);
@@ -1233,7 +1257,7 @@ index e58a3102..2e7832ae 100644
  /* 0018f268 pppKeMdlDttDraw: MATCH (hand/nostrict). From w11's 47w draft: nostrict load/store order is source order (stack stores vs pointer loads alias), so buf->test before buf->test_a, r = w.scissor before buf->clamp_a, flag = w.flag before buf->cache, then-block use, cache, rd, and w.pkt stored after w.colA (pkt's shorter life lets id win v1). */
  void pppKeMdlDttDraw(void *obj, DttKey *key, PppEntry *e) {
      DttWork w;
-@@ -552,6 +635,42 @@ void pppKeMdlDttDraw(void *obj, DttKey *key, PppEntry *e) {
+@@ -552,6 +635,46 @@ void pppKeMdlDttDraw(void *obj, DttKey *key, PppEntry *e) {
          }
  #endif
      }
@@ -1271,12 +1295,16 @@ index e58a3102..2e7832ae 100644
 +                buf->cache += 48;
 +            }
 +        } while ((s8) g->type != -1);
++        {
++            extern void kh1_vf_poison(void);
++            kh1_vf_poison(); /* (a test's) */
++        }
 +    }
 +#else
      do {
          pr = (DttPrim *) (g + 1);
          n = g->n;
-@@ -1002,6 +1121,7 @@ void pppKeMdlDttDraw(void *obj, DttKey *key, PppEntry *e) {
+@@ -1002,6 +1125,7 @@ void pppKeMdlDttDraw(void *obj, DttKey *key, PppEntry *e) {
              buf->cache += 48;
          }
      } while ((s8) g->type != -1);
@@ -1331,6 +1359,108 @@ index 2b474741..6e09493c 100644
          p->dir[0] *= key->sc[0];
          p->dir[1] *= key->sc[1];
          p->dir[2] *= key->sc[2];
+diff --git a/src/ppp/ryjmb.nostrict_nofill.c b/src/ppp/ryjmb.nostrict_nofill.c
+index c06186e5..0673379a 100644
+--- a/src/ppp/ryjmb.nostrict_nofill.c
++++ b/src/ppp/ryjmb.nostrict_nofill.c
+@@ -169,7 +169,97 @@ typedef struct {
+     u8 mode;
+ } ObjD020;
+ 
++#ifdef KH1_N3DS
++/* 2027-01-01 (KH1 3DS: 1,491 sparks a picture over the sand of Agrabah, 990 cycles each): the function below with the terms left out that are a finite
++ * number times 0.  Before the last products a spark's matrix is a size turned about z, x and y of two rows and z of the third, and a place: 52
++ * multiplications instead of 144.  The sign of a zero is the same as well: what the left out terms add to it is worked out once for a D_00616040.  The same
++ * bits (KH1_N3DS_SPARKMTX=0: as before).  0: a number that is not finite, nothing done */
++void kh1_vu0_cossin(f32 a, f32 *c, f32 *s);
++#define FIN(x) ((*(const u32 *)(const void *)&(x) & 0x7F800000u) != 0x7F800000u)
++static __inline__ void d020_apply(f32 *d, const f32 (*m)[4], f32 x, f32 y, f32 z, f32 w) {
++    d[0] = m[0][0] * x + m[1][0] * y + m[2][0] * z + m[3][0] * w;
++    d[1] = m[0][1] * x + m[1][1] * y + m[2][1] * z + m[3][1] * w;
++    d[2] = m[0][2] * x + m[1][2] * y + m[2][2] * z + m[3][2] * w;
++    d[3] = m[0][3] * x + m[1][3] * y + m[2][3] * z + m[3][3] * w;
++}
++static __attribute__((noinline, hot)) s32 d020_fast(PppMtx a, PppMtx m, ObjD020 *o, PppMtx c, KeyD020 *k, PppMtx b, PppMtx out, u8 flag) {
++    static f32 had[4][4], zz[2][4]; /* D_00616040 as last seen; what rows 0 and 1, and row 2, get from the terms left out */
++    static s32 sound;
++    const f32 (*D)[4] = (const f32 (*)[4])D_00616040;
++    f32 (*M)[4] = (f32 (*)[4])m;
++    const f32 (*Y)[4];
++    f32 r3[4], m00, m01, m10, m11, m22, x, y, z, w;
++    s32 i;
++    if (o->mode > 2) return 0;
++    if (__builtin_memcmp(had, D, 64)) {
++        __builtin_memcpy(had, D, 64);
++        sound = 1;
++        for (i = 0; i < 16; i++) if (!FIN(had[0][i])) sound = 0;
++        for (i = 0; i < 4 && sound; i++) {
++            zz[0][i] = had[2][i] * 0.0f + had[3][i] * 0.0f;
++            zz[1][i] = had[0][i] * 0.0f + had[1][i] * 0.0f + had[3][i] * 0.0f;
++        }
++    }
++    m00 = k->sx * D_003701F0[0];
++    m11 = k->sy * D_003701F0[1];
++    m22 = m00;
++    if (!sound || !FIN(m00) || !FIN(m11) || !FIN(k->rot)) return 0;
++    m01 = m10 = 0.0f;
++    if (k->rot != 0.0f) {
++        f32 cs, sn;
++        kh1_vu0_cossin(k->rot * 3.141592562f / 180.0f, &cs, &sn);
++        m01 = sn * m00 + 0.0f;
++        m10 = -sn * m11 + 0.0f;
++        m00 = cs * m00 + 0.0f;
++        m11 = cs * m11 + 0.0f;
++        m22 = m22 + 0.0f;
++    }
++    x = 0.0f + k->pos[0]; y = 0.0f + k->pos[1]; z = 0.0f + k->pos[2]; w = 1.0f + k->pos[3];
++    if (o->mode == 0) Y = (const f32 (*)[4])a;
++    else {
++        f32 (*E)[4] = o->mode == 1 ? (f32 (*)[4])D_00615E68->m : (f32 (*)[4])b, (*F)[4] = o->mode == 1 ? (f32 (*)[4])b : (f32 (*)[4])c, (*V)[4] = (f32 (*)[4])D_00615EB0;
++        static f32 was[3][4][4], own[4][4]; /* (sparks born together lie together and have the same matrix: the product kept, 128 multiplications) */
++        static s32 made;
++        if (!made || __builtin_memcmp(was[1], F, 64) || __builtin_memcmp(was[0], E, 64) || __builtin_memcmp(was[2], V, 64)) {
++            for (i = 0; i < 4; i++) {
++                f32 t[4];
++                d020_apply(t, (const f32 (*)[4])F, E[i][0], E[i][1], E[i][2], E[i][3]);
++                d020_apply(own[i], (const f32 (*)[4])V, t[0], t[1], t[2], t[3]);
++            }
++            __builtin_memcpy(was[0], E, 64);
++            __builtin_memcpy(was[1], F, 64);
++            __builtin_memcpy(was[2], V, 64);
++            made = 1;
++        }
++        Y = (const f32 (*)[4])own;
++    }
++    d020_apply(r3, Y, x, y, z, w);
++    if (flag) {
++        f32 (*O)[4] = (f32 (*)[4])out;
++        O[0][0] = m00; O[0][1] = m01; O[0][2] = 0.0f; O[0][3] = 0.0f;
++        O[1][0] = m10; O[1][1] = m11; O[1][2] = 0.0f; O[1][3] = 0.0f;
++        O[2][0] = 0.0f; O[2][1] = 0.0f; O[2][2] = m22; O[2][3] = 0.0f;
++        O[3][0] = r3[0]; O[3][1] = r3[1]; O[3][2] = r3[2]; O[3][3] = r3[3];
++    }
++#define ROWS(j) \
++    { const f32 p = D[0][j], q = D[1][j], t = D[2][j]; \
++      M[0][j] = p * m00 + q * m01 + zz[0][j]; M[1][j] = p * m10 + q * m11 + zz[0][j]; M[2][j] = t * m22 + zz[1][j]; \
++      M[3][j] = p * r3[0] + q * r3[1] + t * r3[2] + D[3][j] * r3[3]; }
++    ROWS(0) ROWS(1) ROWS(2) ROWS(3)
++#undef ROWS
++    return 1;
++}
++#undef FIN
++#endif
+ void func_0019d020(PppMtx a, PppMtx m, ObjD020 *o, PppMtx c, KeyD020 *k, PppMtx b, PppMtx out, u8 flag) {
++#ifdef KH1_N3DS
++    {
++        extern char *getenv(const char *);
++        static s32 on = -1;
++        if (on < 0) { const char *e = getenv("KH1_N3DS_SPARKMTX"); on = !e || *e != '0'; }
++        if (on && d020_fast(a, m, o, c, k, b, out, flag)) return;
++    }
++#endif
+     PlatVu0UnitMatrix(m);
+     m[0][0] = k->sx * D_003701F0[0];
+     m[1][1] = k->sy * D_003701F0[1];
 diff --git a/src/screen/capture.c b/src/screen/capture.c
 index ce2b2686..164d2b13 100644
 --- a/src/screen/capture.c

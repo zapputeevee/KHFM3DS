@@ -120,7 +120,7 @@ T["defines"] = [d for d in T["defines"] if d != "-mfpu=neon"] + ["-D__3DS__", "-
 T["dirs"] = [d for d in T["dirs"] if d[0] != "vita"] + [("n3ds", ())]
 T["link"] = ["-specs=3dsx.specs"] + ARCH + ["-Wl,--no-enum-size-warning", "-Wl,--no-warn-rwx-segments", "-L" + os.path.join(CTRU, "lib"),
              # plat_null.c's range of the program's own memory
-             "-Wl,--defsym=__executable_start=__start__", "-Wl,--defsym=end=__end__", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=abort,--wrap=pthread_create",
+             "-Wl,--defsym=__executable_start=__start__", "-Wl,--defsym=end=__end__", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=abort,--wrap=pthread_create,--wrap=__system_allocateHeaps",
              "-Wl," + ",".join("--wrap=" + n for n in "linearAlloc linearMemAlign linearFree linearSpaceFree linearGetSize vramAlloc vramAllocAt vramFree vramSpaceFree".split())]
 TIMED = "kh1_dma_walk func_00181b30 func_001b3870 func_0011eeb0 func_00175b70 func_001655e0 func_001636d0 func_0015ff78 kh1_pipes_frame kh1_gsq_wait kh1_n3ds_frame"
 if os.environ.get("KH1_N3DS_TIMING") == "1":  # host/n3ds/timing.S

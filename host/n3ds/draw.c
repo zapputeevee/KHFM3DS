@@ -212,6 +212,7 @@ static void carry_out(u32 kind, const void *p) {
     case PALETTE: { const OPalette *o = p; gpu_palette(o->id, (const uint32_t *)o->col); break; }
     case FREE: px_free(*(void *const *)p); break;
     case BEGIN: {
+        kh1_perf_tick(2);
         kh1_n3ds_phase = 3;
         if (on && p) { begins[0] = begins[1]; begins[1] = (u32)((const u32 *)p - 2 - ring); }
         open = gpu_frame_begin(false);
@@ -406,7 +407,7 @@ void dq_spent(unsigned id) { u32 i = id; give(SPENT, &i, sizeof i); } /* its pic
 void dq_source(unsigned id, unsigned w, unsigned h, unsigned fmt, bool texa, const void *px) { OSource o = { id, w, h, fmt, texa, px, 0 }; if (gpu_sums && px && w) o.sum = gpu_sum(px, w, h, fmt); give(SOURCE, &o, sizeof o); }
 void dq_palette(unsigned id, const uint32_t *col) { OPalette o; o.id = id; memcpy(o.col, col, sizeof o.col); give(PALETTE, &o, sizeof o); }
 void dq_free(void *p) { if (p) give(FREE, &p, sizeof p); }
-void dq_begin(void) { u32 z = 0; frames++; give(BEGIN, &z, 4); }
+void dq_begin(void) { u32 z = 0; kh1_perf_tick(1); frames++; give(BEGIN, &z, 4); }
 void dq_vertices(const void *base, size_t n, size_t room) { OVertices o = { base, n, room }; give(VERTICES, &o, sizeof o); }
 bool dq_target(unsigned tgt, unsigned rt, unsigned w, unsigned h, bool clear) {
     OTarget o = { tgt, rt, w, h, clear };

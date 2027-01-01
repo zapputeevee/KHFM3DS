@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "platform/fade.h"
 #include "draw.h"
 #include "queue.h"
 #include "n3ds.h"
@@ -31,6 +32,25 @@ u32 __ctru_linear_heap_size = 18 * MIB;
 u32 __ctru_linear_heap_size = 24 * MIB + MIB / 2; /* (every MiB here is one less for malloc: at 25 the game's own uploads were refused 144 KiB, 555 times in two minutes on the console, build 25) */
 #endif
 extern u32 __ctru_linear_heap;
+/* The New 3DS has a second large mode, 178 MB (host/n3ds/app.rsf says which one is asked for; tools/n3ds/package.sh packs the other one with BIG=1, a test).
+ * What the kernel lets this program have beyond the 124 MB goes to the graphics, but for a quarter: in Oogie's Manor the room's textures
+ * are more than fit, and every picture made some of them anew (7 to 13 ms).  Before anything else runs (ctru_init.c): only the kernel's calls here */
+unsigned big_kib; /* the graphics' part of it, 0 in the 124 MB mode */
+void __real___system_allocateHeaps(void);
+void __wrap___system_allocateHeaps(void) {
+    Handle lim = 0;
+    ResourceLimitType what = RESLIMIT_COMMIT;
+    s64 most = 0, now = 0;
+    if (R_SUCCEEDED(svcGetResourceLimit(&lim, CUR_PROCESS_HANDLE))) {
+        if (R_FAILED(svcGetResourceLimitLimitValues(&most, lim, &what, 1)) || R_FAILED(svcGetResourceLimitCurrentValues(&now, lim, &what, 1))) most = now = 0;
+        svcCloseHandle(lim);
+    }
+    if (most - now > (s64)(80 * MIB)) { /* (56 in the 124 MB mode) */
+        big_kib = (unsigned)((most - now - (s64)(56 * MIB)) / 4 * 3 >> 20) << 10;
+        __ctru_linear_heap_size += big_kib << 10;
+    }
+    __real___system_allocateHeaps();
+}
 u32 __stacksize__ = 1 * MIB;
 
 int kh1_host_main(int argc, char **argv);
@@ -148,7 +168,7 @@ static void say(int row, const char *fmt, ...) {
     gfxFlushBuffers();
 }
 
-#define BUILD "Beta 2 (build 57)" /* on the lower screen, and the log's first line */
+#define BUILD "Beta 3 (build 59)" /* on the lower screen, and the log's first line */
 static void texts(void) { /* the text screen, but for its numbers */
     say(2, " Kingdom Hearts Final Mix 3D\x1b[3;1H " BUILD);
     say(10, " A attack / confirm    B jump / back");
@@ -272,14 +292,12 @@ void *kh1_lazy_take(void **p, unsigned long n) {
     return *p;
 }
 
-bool kh1_n3ds_screen(const char *path) {
+static u8 *screen_grab(u32 side) { /* 400 rows of 240 dots, a copy; side: 0x400468 the left eye's two places, 0x400494 the right one's */
     u32 at[4] = { 0, 0, 0, 0 }, form = 0, stride = 0, pa;
     const u8 *p;
-    u8 *own = NULL;
-    FILE *f;
-    int x, y;
-    u8 row[400 * 3];
-    GSPGPU_ReadHWRegs(0x400468, at, 8);
+    u8 *own;
+    int x;
+    GSPGPU_ReadHWRegs(side, at, 8);
     GSPGPU_ReadHWRegs(0x400478, &at[2], 4);
     GSPGPU_ReadHWRegs(0x400470, &form, 4);
     GSPGPU_ReadHWRegs(0x400490, &stride, 4);
@@ -287,21 +305,38 @@ bool kh1_n3ds_screen(const char *path) {
     printf("kh1-n3ds: the screen: %08lx %08lx, shown %lu, form %08lx, stride %lu\n", at[0], at[1], at[2] & 1, form, stride);
     if (pa >= 0x18000000 && pa < 0x18600000) p = (const u8 *)(pa + 0x07000000);
     else if (pa >= 0x20000000) p = (const u8 *)((u32)__ctru_linear_heap + (pa - osConvertVirtToPhys((void *)__ctru_linear_heap)));
-    else return false;
-    if ((form & 7) != 1 || stride < 720 || !(f = fopen(path, "wb"))) return false; /* RGB8 */
+    else return NULL;
+    if ((form & 7) != 1 || stride < 720 || !(own = malloc(720 * 400))) return NULL; /* RGB8 */
     GSPGPU_InvalidateDataCache(p, stride * 400);
-    { u8 *all = malloc(stride * 400); if (all) p = memcpy(own = all, p, stride * 400); } /* (at once: the card is slow, and the next picture would come in between) */
+    for (x = 0; x < 400; x++) memcpy(own + x * 720, p + (u32)x * stride, 720);
+    return own;
+}
+static bool screen_save(const char *path, u8 *p) {
+    FILE *f = p ? fopen(path, "wb") : NULL;
+    int x, y;
+    u8 row[400 * 3];
+    if (!f) { free(p); return false; }
     fprintf(f, "P6\n400 240\n255\n");
     for (y = 0; y < 240; y++) {
         for (x = 0; x < 400; x++) {
-            const u8 *q = p + (u32)x * stride + (u32)(239 - y) * 3;
+            const u8 *q = p + x * 720 + (239 - y) * 3;
             row[x * 3] = q[2]; row[x * 3 + 1] = q[1]; row[x * 3 + 2] = q[0];
         }
         fwrite(row, 1, sizeof row, f);
     }
     fclose(f);
-    free(own);
+    free(p);
     return true;
+}
+bool kh1_n3ds_screen(const char *path) { /* (at once, both eyes: the card is slow, and the next picture would come in between) */
+    u32 form = 0;
+    u8 *l, *r = NULL;
+    const char *dot = strrchr(path, '.');
+    GSPGPU_ReadHWRegs(0x400470, &form, 4);
+    l = screen_grab(0x400468);
+    if (form & 0x20 && dot && dot - path < 100) r = screen_grab(0x400494);
+    if (r) { char right[128]; snprintf(right, sizeof right, "%.*s_r%s", (int)(dot - path), path, dot); screen_save(right, r); }
+    return screen_save(path, l);
 }
 /* a test's look at a pause (KH1_N3DS_PAUSESHOT=1), whose pictures are none of the game's: src/game/pause.c, once a pass */
 void kh1_n3ds_pause_shot(s32 kind) {
@@ -894,6 +929,13 @@ void kh1_n3ds_frame(unsigned long frame) {
             else if ((frame - at) % 60 == 0) { printf("kh1-test: frame %lu: %08x is used\n", frame, (unsigned)id); func_001c48c8(id, 0, NULL); }
         }
     }
+    { /* KH1_N3DS_PUTAT=vblank:x,y,z: a test's: he is put there, once (before someone he is to talk to) */
+        static unsigned long at = 1;
+        static float q[3];
+        extern void kh1_n3ds_put_at(float, float, float);
+        if (at == 1) { const char *e = getenv("KH1_N3DS_PUTAT"); if (!e || sscanf(e, "%lu:%f,%f,%f", &at, &q[0], &q[1], &q[2]) != 4) at = 0; }
+        if (at && frame >= at && kh1_player_now) { printf("kh1-test: frame %lu: he is put at %d %d %d\n", frame, (int)q[0], (int)q[1], (int)q[2]); kh1_n3ds_put_at(q[0], q[1], q[2]); at = 0; }
+    }
     { /* KH1_N3DS_TELL=vblank:thing:message,..: what one thing in the room tells another, told by the test at that time (Ursula's cauldron, which wants forty points of magic) */
         extern int func_00137330(int to, int from, int what), func_00123488(int id);
         static const char *at; static int on = -1;
@@ -951,6 +993,7 @@ void kh1_n3ds_frame(unsigned long frame) {
         }
     }
     { extern void kh1_tasks_rest(void); kh1_tasks_rest(); }
+    if (frame % 2 == 0) kh1_perf_tick(0);
     if (!aptMainLoop()) kh1_n3ds_quit(0);
     hidScanInput();
     if ((hidKeysHeld() & (KEY_L | KEY_R | KEY_START | KEY_SELECT)) == (KEY_L | KEY_R | KEY_START | KEY_SELECT)) kh1_n3ds_quit(0);
@@ -1055,6 +1098,44 @@ static void task_said(void) {
     memset(task_seen, 0, sizeof task_seen);
     task_all = 0;
 }
+/* and the game's by the task it is in (a marked build's) */
+#ifdef KH1_N3DS_MARKED
+enum { IN_TASK = 2048 };
+#else
+enum { IN_TASK = 8 }; /* (never asked: 32 KiB more for the game) */
+#endif
+static struct { u32 top, fn, from, n; } in_task[IN_TASK];
+static void task_where(u32 f, u32 l) {
+    const u32 s = *(volatile u32 *)&kh1_task_top;
+    u32 h = (f * 2654435761u ^ s * 2246822519u ^ l * 3266489917u) >> 21, i;
+    for (i = 0; i < 24; i++) {
+        const u32 a = (h + i) & (IN_TASK - 1);
+        if (!in_task[a].n) { in_task[a].top = s; in_task[a].fn = f; in_task[a].from = l; }
+        if (in_task[a].top == s && in_task[a].fn == f && in_task[a].from == l) { in_task[a].n++; break; }
+    }
+}
+static void task_where_said(void) {
+    unsigned i, j, t;
+    for (t = 0; t < 7; t++) { /* (the seven that take the most) */
+        struct { u32 top, n; } sum[64] = { { 0, 0 } };
+        unsigned most = 0, all;
+        for (i = 0; i < IN_TASK; i++) if (in_task[i].n) { for (j = 0; j < 63 && sum[j].n && sum[j].top != in_task[i].top; j++) ; sum[j].top = in_task[i].top; sum[j].n += in_task[i].n; }
+        for (j = 1; j < 64; j++) if (sum[j].n > sum[most].n) most = j;
+        if (sum[most].n < 20) break;
+        all = sum[most].n;
+        printf("kh1-n3ds: in task %08lx, %u looks:", sum[most].top, all);
+        for (j = 0; j < 400; j++) {
+            unsigned b = IN_TASK;
+            for (i = 0; i < IN_TASK; i++) if (in_task[i].n && in_task[i].top == sum[most].top && (b == IN_TASK || in_task[i].n > in_task[b].n)) b = i;
+            if (b == IN_TASK) break;
+            if (j < 90) printf(" %lx<%lx:%lu", in_task[b].fn, in_task[b].from, in_task[b].n);
+            in_task[b].n = 0;
+        }
+        printf("\n");
+        for (i = 0; i < IN_TASK; i++) if (in_task[i].top == sum[most].top) in_task[i].n = 0;
+    }
+    memset(in_task, 0, sizeof in_task);
+}
 static void where_look(void) {
     unsigned k, i;
     for (k = 0; k < 3; k++) {
@@ -1069,6 +1150,7 @@ static void where_look(void) {
             if (w->fn == f && w->from == l) { w->n++; break; }
         }
         where_lost[k] += i == 24;
+        if (!k) task_where(f, l);
         if (k == 1) {
             const u32 s = *(volatile u32 *)&kh1_gsq_cur_fn;
             if (s) for (h = (f * 2654435761u ^ s * 2246822519u ^ l * 3266489917u) >> 21, i = 0; i < 24; i++) {
@@ -1124,6 +1206,7 @@ static void late_said(void) {
 }
 static void where_said(void) {
     if (late) late_said();
+    if (where_all[0]) task_where_said();
     unsigned k, i, j;
     for (k = 0; k < 3; k++) {
         if (!where_all[k]) continue;
@@ -1155,6 +1238,7 @@ static void sampler(void *p) {
     }
 }
 static void sampled(void) {
+    kh1_perf_said();
     static bool on, asked;
     unsigned i, j, all = 0;
     if (!asked) {
@@ -1207,9 +1291,15 @@ static void sampled(void) {
         { extern u32 kh1_low_n; static u32 low; if (kh1_low_n != low) printf("kh1-n3ds: the scripts asked %lu times for somebody who is not there\n", low = kh1_low_n); }
         { /* (the distortion models' triangles, and what the PS2 programs beside the usual ones hand over, in all so far) */
             extern u32 kh1_dma_tri_n[2], kh1_vu1_ndr_qw[21];
+            { extern u32 kh1_gsmem_run_n[4], kh1_gsmem_cp_n, kh1_gsmem_cp_px; extern unsigned gpu_fades[3], gpu_lasts[2], gpu_eyes[3]; if (gpu_eyes[0]) printf("kh1-n3ds: 3D: %u pictures for two eyes, %u with no room for the second; the slider %.2f\n", gpu_eyes[0], gpu_eyes[1], (double)osGet3DSliderState()); printf("kh1-n3ds: palettes mixed, in all so far: %u; draws by the combiner %u, not %u, textures made for them %u; runs: sprites %lu, copies %lu, textures read %lu, blocks %lu; local copies %lu of %lu pixels; the picture shown last: kept %u times, drawn %u\n", kh1_fade_n, gpu_fades[0], gpu_fades[1], gpu_fades[2],
+                (unsigned long)kh1_gsmem_run_n[0], (unsigned long)kh1_gsmem_run_n[1], (unsigned long)kh1_gsmem_run_n[2], (unsigned long)kh1_gsmem_run_n[3], (unsigned long)kh1_gsmem_cp_n, (unsigned long)kh1_gsmem_cp_px, gpu_lasts[0], gpu_lasts[1]); }
             printf("kh1-n3ds: distortion triangles %lu, %lu of them the quick way; qwords by program: P5 %lu P6 %lu P7 %lu P8 %lu P16 %lu P19 %lu P20 %lu\n", (unsigned long)kh1_dma_tri_n[0],
                    (unsigned long)kh1_dma_tri_n[1], (unsigned long)kh1_vu1_ndr_qw[5], (unsigned long)kh1_vu1_ndr_qw[6], (unsigned long)kh1_vu1_ndr_qw[7], (unsigned long)kh1_vu1_ndr_qw[8],
                    (unsigned long)kh1_vu1_ndr_qw[16], (unsigned long)kh1_vu1_ndr_qw[19], (unsigned long)kh1_vu1_ndr_qw[20]);
+            extern u32 kh1_vu0rn_b8198_kind[7], kh1_vu0rn_b8198_drawn, kh1_vu0rn_b8198_quick[2];
+            printf("kh1-n3ds: effects' shapes, in all so far: calls by kind %lu %lu %lu %lu %lu %lu, parts %lu, drawn %lu; the short way %lu, handed over %lu\n", (unsigned long)kh1_vu0rn_b8198_kind[0], (unsigned long)kh1_vu0rn_b8198_kind[1],
+                   (unsigned long)kh1_vu0rn_b8198_kind[2], (unsigned long)kh1_vu0rn_b8198_kind[3], (unsigned long)kh1_vu0rn_b8198_kind[4], (unsigned long)kh1_vu0rn_b8198_kind[5], (unsigned long)kh1_vu0rn_b8198_kind[6],
+                   (unsigned long)kh1_vu0rn_b8198_drawn, (unsigned long)kh1_vu0rn_b8198_quick[0], (unsigned long)kh1_vu0rn_b8198_quick[1]);
         }
         printf("kh1-n3ds: the 2D's packets: blocks %lu, qwords %lu, steps %lu, runs %lu, shapes %lu, sprites %lu\n", now[0] - was[0], now[1] - was[1], now[2] - was[2], now[3] - was[3], now[4] - was[4], now[5] - was[5]);
         memcpy(was, now, sizeof was);
@@ -1348,11 +1438,14 @@ int main(void) {
     setvbuf(stdout, log_buf, _IOFBF, sizeof log_buf);
     stdout->_write = text_in;
     APT_CheckNew3DS(&is_new);
+    { extern bool gpu_no_depth; u8 model = 0; if (R_SUCCEEDED(cfguInit())) { if (R_SUCCEEDED(CFGU_GetSystemModel(&model))) gpu_no_depth = model == CFG_MODEL_2DS || model == CFG_MODEL_N2DSXL; cfguExit(); } }
     osSetSpeedupEnable(true);
     u32 region = osGetMemRegionSize(MEMREGION_APPLICATION);
     printf("kh1-n3ds: " BUILD "\n");
     printf("kh1-n3ds: new %d, layout %u, application region %lu KiB, heap %lu KiB, linear free %lu KiB\n", is_new,
            (unsigned)OS_KernelConfig->app_memtype, region >> 10, envGetHeapSize() >> 10, linearSpaceFree() >> 10);
+    if (big_kib) { gpu_tex_budget += (big_kib - 1024) << 10; printf("kh1-n3ds: the 178 MB mode: %u KiB more for the graphics\n", big_kib); }
+    kh1_perf_memory();
     if (!is_new) stop("A New 3DS is needed", " This game needs a New 3DS, New 3DS XL\n or New 2DS XL.");
     if (region < 120 * MIB)
         stop("Not enough memory", " Turn the console completely off, then\n open the game straight from the\n HOME Menu.");
@@ -1416,7 +1509,7 @@ int main(void) {
     spare_start();
     heap_less();
     gpu_log = getenv("KH1_N3DS_TEXLOG");
-    gpu_sums = getenv("KH1_N3DS_SUMS") != NULL;
+    gpu_sums = getenv("KH1_N3DS_SUMS") ? atoi(getenv("KH1_N3DS_SUMS")) : 0;
     { extern int gpu_oldmove; extern unsigned gpu_tex_budget; gpu_oldmove = getenv("KH1_N3DS_OLDMOVE") != NULL; { extern int gpu_body_new, gpu_body_old; gpu_body_new = getenv("KH1_N3DS_BODYNEW") != NULL; gpu_body_old = getenv("KH1_N3DS_BODYOLD") != NULL; } if (getenv("KH1_N3DS_WHOLE")) gpu_whole = atoi(getenv("KH1_N3DS_WHOLE")); if (getenv("KH1_N3DS_FLATROOM")) gpu_flat_room = atoi(getenv("KH1_N3DS_FLATROOM")); if (getenv("KH1_N3DS_TEXBUDGET")) gpu_tex_budget = (unsigned)atoi(getenv("KH1_N3DS_TEXBUDGET")) << 10; }
     { extern int gpu_corners; gpu_corners = getenv("KH1_N3DS_CORNERS") != NULL; }
     { extern int gpu_text; if (getenv("KH1_N3DS_TEXT")) gpu_text = atoi(getenv("KH1_N3DS_TEXT")); }

@@ -16,7 +16,8 @@
 
 .out opos position
 .out ocol color
-.out otc0 texcoord0
+.out otc0 texcoord0.xy
+.out - texcoord2 otc0.zw ; (the same place again: a wall that fades has two textures, gpu.c faded)
 .out otc1 texcoord1
 
 .alias ipos v0
@@ -78,7 +79,7 @@
 	mul r5.xy, uvm.xyyy, r5.xyyy
 	add r5.xy, uvm.zwww, r5.xyyy
 	max r5.xy, r5.xyyy, r8.wwww
-	min r7.xy, r5.xyyy, r8.zzzz
+	min r7, r5.xyxy, r8.zzzz
 	mov otc0, r7
 	mov r7, k4.xxxx
 	mul r6.x, quse.z, r6.x

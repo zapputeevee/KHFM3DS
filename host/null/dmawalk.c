@@ -2880,7 +2880,8 @@ u32 kh1_gs_np_run(const u32 *t, const u32 *d, u32 n, const u32 **last, u32 *recs
 int kh1_gs_np_check(int step, const u32 *t, const u32 *d); /* (NPRUN=2: each such record the whole way, compared) */
 u32 kh1_dma_npr_n[4]; /* records taken so, their sprites' runs, records of native sprites run the whole way, all records */
 static int np_sprites(const u32 *d) {
-    return d[0]>=8&&d[5]==KH1_NP_TAG1&&d[8]==KH1_NP_MAGIC&&d[4]==d[0]-1&&(d[9]&0xFFFF)==(KH1_NP_SPRITES|1u<<15)&&d[10]&&
+    /* (2027-01-01: and the four-cornered ones, a spark's) */
+    return d[0]>=8&&d[5]==KH1_NP_TAG1&&d[8]==KH1_NP_MAGIC&&d[4]==d[0]-1&&((d[9]&0xFFFF)==(KH1_NP_SPRITES|1u<<15)||(d[9]&0xFFFF)==(KH1_NP_QUADS|1u<<15))&&d[10]&&
            kh1_np_ok(d+8,d[4]);
 }
 static int np_alike(const u32 *t,const u32 *d,u32 n) {

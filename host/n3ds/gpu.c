@@ -22,6 +22,7 @@
 #include "etc1.h"
 #include "texmake.h"
 #include "gpu_shbin.h" /* tools/n3ds/shader.py */
+#include "platform/fade.h"
 
 #ifndef VERT_MAX
 #define VERT_MAX 6144u   /* vertices a frame that are copied (cut runs, or a list not in the chip's memory) */
@@ -86,8 +87,9 @@ uint32_t gpu_sum(const void *px, unsigned w, unsigned h, unsigned fmt) {
 void gpu_source_sum(unsigned id, uint32_t sum) { if (id < GPU_SOURCES) src_sum[id] = sum; }
 const void *(*gpu_fetch)(unsigned id);
 u32 *(*gpu_work)(void);
-static u32 (*pals)[256], pal_hash[GPU_PALETTES];
-static u8 pal_over[GPU_PALETTES]; /* an alpha over 0x80 in it */
+#define PALS (GPU_PALETTES + KH1_FADE_PALS) /* (the game's, and those it mixes) */
+static u32 (*pals)[256], pal_hash[PALS];
+static u8 pal_over[PALS]; /* an alpha over 0x80 in it */
 static Tex *tex;
 static u32 *work;         /* a texture being made, RGBA8: 512 x 512 at most */
 /* ---- the graphics library's calls that every draw makes, written straight into the command list when it has nothing else to send.  At each draw it looks
@@ -174,6 +176,36 @@ static void corners(const void *a, unsigned stride, unsigned parts, u32 order, c
 #define C3D_DrawElements(kind, n, type, idx) elements(n, idx)
 #define C3D_DrawArrays(kind, first, n) arrays(first, n)
 
+/* ---- a picture for each eye (2027-01-01).  Every 3D draw of the game has a clip z of 1 and the distance as its w, and what it places itself (sparks) has 1 over the
+ * distance as its z.  So the shader's row for x, (1, 0, -E C, E), moves a thing by E (1 - C / distance): nothing at the distance C, E at the horizon, with no
+ * instruction more.  The left eye's is sent, where it was is kept, and the right eye's list is a copy of it with the signs turned (queue.c).  The menus and
+ * whatever asks for no depth stay on the screen */
+static bool eyes;            /* this picture is two */
+static bool short_now;
+static float eye_far, eye_at = 400.0f;
+static int eye_deep = -1;    /* what the shader's row is now: 1 by depth, 0 flat, -1 as aim left it */
+static u32 *eye_word[4096];
+static unsigned eye_n;
+unsigned gpu_eyes[3];        /* pictures for two eyes, of them with no room for the second; draws moved */
+bool gpu_no_depth;           /* a 2DS: its screen shows one picture, whatever the slider's place in memory says (main.c) */
+static void eye_row(int deep) {
+    u32 *o;
+    union { float f; u32 u; } w, z;
+    if (deep && eye_n == 4096) deep = 0;
+    if (eye_deep == deep) return;
+    eye_deep = deep;
+    w.f = deep ? -eye_far : 0;
+    z.f = deep ? eye_far * eye_at : 0;
+    C3D_FVUnifDirty[GPU_VERTEX_SHADER][VSH_FVEC_sx] = false; /* (the library's own would come after it) */
+    o = words(8);
+    o[0] = 0x80000000u | (u32)VSH_FVEC_sx;
+    o[1] = GPUCMD_HEADER(0u, 0xFu, GPUREG_VSH_FLOATUNIFORM_CONFIG);
+    o[2] = w.u;
+    o[3] = GPUCMD_HEADER(0u, 0xFu, GPUREG_VSH_FLOATUNIFORM_DATA) | 3u << 20;
+    o[4] = z.u; o[5] = 0; o[6] = 0x3F800000u; o[7] = 0;
+    if (deep) { eye_word[eye_n++] = o + 2; gpu_eyes[2]++; }
+}
+
 static unsigned ntex, tex_bytes, vram_bytes, gens;
 static C3D_Tex moved[2][8];  /* the copies left behind in main memory, until the chip has read them */
 static unsigned nmoved[2];
@@ -185,6 +217,15 @@ static shaderProgram_s prog, mesh_prog, map_prog, lit_prog; /* gpu.v.pica; mesh.
 static C3D_RenderTarget *screen;
 /* a target's texture; w x h as the game has it, pw x ph as drawn here */
 static struct { C3D_RenderTarget *rt; C3D_Tex t; unsigned w, h, pw, ph, used, wait, fails; bool flat, screen; } off[TARGETS]; /* used: the picture that last drew or showed it; wait: no try for its room before that one */
+/* The picture shown last, once the next one is drawn over it: the game lays it over the new one, turned a little and see-through (src/gfx/sceneeff.c
+ * func_00102da8: the blur after a boss's last blow, dreams, the finale), or holds it still.  Left out until 2027-01-01 (a player: "no blur after beating a boss"):
+ * the one place there is had the new picture in it by then.  As long as it is asked for, the chip copies each finished picture to main memory before it begins
+ * the next (its own had no half megabyte to spare in a fight): the first picture that asks finds none yet.  KH1_N3DS_LAST=0, a test: left out, as before */
+static int last_on = -1;
+static C3D_Tex shown_tex;
+static bool last_there;
+static unsigned last_want, last_made, last_wait; /* the picture that asked for it last; the one it is of; no try for its room before this one */
+unsigned gpu_lasts[2]; /* copies made, draws of them */
 static bool target_room; /* one found none: the longest unused of the others goes before the next picture (target_give) */
 static int main_tgt = -1;
 static int over_tgt = -1;
@@ -271,8 +312,24 @@ static Axis axis(unsigned n, unsigned shade, unsigned addr, unsigned lo, unsigne
     return a;
 }
 
+/* (KH1_N3DS_SUMS=1, a test: what was done with the chip's main memory, to say who had the place of a texture that is not what it was made as) */
+static struct { const u8 *at; u32 bytes; unsigned frame; char what; u16 who; } *ev_;
+static unsigned ev_n;
+static void ev(char what, const void *at, u32 bytes, const Tex *t) {
+    if (!gpu_sums || (!ev_ && !(ev_ = calloc(2048, sizeof *ev_)))) return;
+    ev_[ev_n & 2047].at = at; ev_[ev_n & 2047].bytes = bytes; ev_[ev_n & 2047].frame = frame; ev_[ev_n & 2047].what = what; ev_[ev_n++ & 2047].who = t ? (u16)(t - tex) : 0xFFFF;
+}
+static void ev_of(const u8 *at, u32 bytes, unsigned since) {
+    unsigned i, n = 0;
+    for (i = ev_n > 2048 ? ev_n - 2048 : 0; i < ev_n; i++) { const u8 *a = ev_[i & 2047].at; if ((int)(ev_[i & 2047].frame - since) >= -2 && a < at + bytes + 65536 && at < a + ev_[i & 2047].bytes + 65536 && n++ < 70) printf("kh1-sums:     since: picture %u: %c, texture %d, %p, %lu bytes\n", ev_[i & 2047].frame, ev_[i & 2047].what, (s16)ev_[i & 2047].who, a, ev_[i & 2047].bytes); }
+    n = 0;
+    for (i = ev_n > 2048 ? ev_n - 2048 : 0; i < ev_n; i++) { const u8 *a = ev_[i & 2047].at; if (a < at + bytes && at < a + ev_[i & 2047].bytes && n++ < 40) printf("kh1-sums:     picture %u: %c, texture %d, %p, %lu bytes\n", ev_[i & 2047].frame, ev_[i & 2047].what, (s16)ev_[i & 2047].who, a, ev_[i & 2047].bytes); }
+}
+static u32 *bit_sum; /* of each texture's first 4 KiB: 32 parts of 128 bytes, the sum and the first word */
+static u32 *part_sum; /* of each texture's first 64 pieces of 4 KiB */
 static void drop(Tex *t) {
     if (!t->bytes) return;
+    ev(t->vram ? 'v' : 'D', t->t.data, t->bytes, t); /* let go */
     C3D_TexDelete(&t->t);
     *(t->vram ? &vram_bytes : &tex_bytes) -= t->bytes;
     t->bytes = 0;
@@ -304,6 +361,26 @@ static bool evict(bool vram) {
     drop(o);
     return true;
 }
+/* Room for a new texture (2027-01-01).  With a room's pictures a little more than fit (Oogie's Manor), the longest unused was one of the picture before: it
+ * went, this picture made it anew, in full and not yet compressed (four times the size), and that pushed out the next.  7 ms a picture, 30 at worst, and the
+ * command menu, drawn last, had no boxes.  So what the last two pictures drew with stays: a new one of the scene's is made smaller instead, which ends the
+ * round; the compressing then frees the room, and it is made whole (texture_, below).  The display's own may push out one of the scene's */
+static int keep_used = -1; /* OFF but for KH1_N3DS_KEEPUSED=1, a test, until it is proven */
+static bool old_goes(unsigned age, bool scene) {
+    Tex *o = NULL;
+    unsigned i;
+    for (i = 0; i < ntex; i++)
+        if (tex[i].bytes && !tex[i].vram && tex[i].used != frame && frame - tex[i].used >= age && !(scene && tex[i].flat) && (!o || (int)(tex[i].used - o->used) < 0) &&
+            !(tex[i].moved && tex[i].moved == frame && !gpu_oldmove)) o = &tex[i];
+    if (!o || (!may_go(o) && !chip_free())) return false;
+    drop(o);
+    return true;
+}
+static bool make_room(bool flat) {
+    if (keep_used < 0) { const char *e = getenv("KH1_N3DS_KEEPUSED"); keep_used = e && atoi(e); }
+    if (!keep_used) return evict(false);
+    return old_goes(3, false) || (flat && (old_goes(1, true) || evict(false)));
+}
 
 /* Which textures lie in the chip's own memory (VRAM): it reads them there in a fraction of the time (chiptest on the console: a picture of 20.6 ms is
  * one of 15.4 with most of them there), and it holds a third of a room's.  So the ones that cover the most of the screen: in a Halloween Town
@@ -315,6 +392,8 @@ static bool evict(bool vram) {
  * One there that nothing has drawn for 60 pictures leaves (that memory is the targets' first: kept full of old textures, the last scene of
  * the Dive found no room for its pictures) */
 static Tex *drawn;       /* the texture of the draw being made ready, NULL none */
+static Tex *fade_with;   /* its other texture, where a wall fades from one palette to another (faded, below), NULL none */
+static unsigned fade_by; /* and that one's share, 0 to 255 */
 static bool weigh;       /* this picture's draws are weighed */
 static unsigned settled; /* no more moves before this picture */
 static unsigned flat_missed; /* the picture that last had one of the display's textures small or missing (flat_again, below) */
@@ -324,6 +403,19 @@ static unsigned whole_at;
 static unsigned drawn_n, dark_at; /* how many textures this picture has drawn with; the last picture with next to none: a room was being loaded, or a film was on */
 /* too little room, and just arrived.  Only then: later on in a room what is out of sight for a moment (the camera turns) was let go and made again, 30 at once */
 static bool tight(void) { return flat_missed && frame - flat_missed < 30 && dark_at && frame - dark_at < 90; }
+/* A room has just come in (2027-01-01).  The chip's memory was full of the room before's pictures for its first two seconds: they stayed for 60 pictures, and the
+ * new ones had to be 30 old to go in.  On the console the chip took 32 ms for 22,600 triangles then, with a third of the screen from the fast memory, and 26 to 16
+ * with the same view later (the cliff, Clayton's fight): so what nothing has drawn since the loading screen leaves at once, and the new ones go in as soon as
+ * they are made and weighed.
+ * OFF (2027-01-01) but for KH1_N3DS_ARRIVE=1, a test: with it a texture now and then held something else than it was made as (KH1_N3DS_SUMS=1: in three of four
+ * runs of Oogie's Manor, in none of two without it; an object of the Bizarre Room came out black once, a command menu had no boxes), and why is not found yet */
+enum { ARRIVE = 90, ARRIVE_KIB = 768 };
+static int arrive_on = -1;
+static unsigned arrived_out, arrived_in, arrived_kib;
+static bool arriving(void) {
+    if (arrive_on < 0) arrive_on = getenv("KH1_N3DS_ARRIVE") ? atoi(getenv("KH1_N3DS_ARRIVE")) : 0;
+    return arrive_on && dark_at && frame != dark_at && frame - dark_at < ARRIVE;
+}
 static float worth(const Tex *t) {
     const float b = t->t.fmt == GPU_RGBA8 ? 4 : t->t.fmt == GPU_ETC1A4 || t->t.fmt == GPU_A8 ? 1 : 2;
     return t->heat * b / (float)t->bytes;
@@ -361,10 +453,11 @@ static void warm(Tex *t, const Kf3Draw *d, const float *mats, unsigned mlo, cons
         sum += a < box ? a : box;
     }
     if (k) t->now += sum * (float)n / (float)k;
+    if (fade_with && t == drawn) fade_with->now = t->now; /* (the chip reads both) */
 }
 /* (KH1_N3DS_MOVECHECK=1, a test: each texture moved, compared with what it was two pictures later; =2 none is moved) */
 static int movecheck = -1;
-static struct { Tex *t; void *at; unsigned frame, bytes; u32 sum, first; bool in; } mc_[32];
+static struct { Tex *t; void *at, *from; unsigned frame, bytes; u32 sum, first, before, head; bool in; } mc_[32];
 static unsigned mc_n;
 static u32 mc_sum(const u32 *p, unsigned bytes) { u32 h = bytes; unsigned i; for (i = 0; i < bytes / 4; i++) h = (h ^ p[i]) * 0x01000193u ^ h >> 13; return h; }
 static void mc_look(void) {
@@ -375,11 +468,56 @@ static void mc_look(void) {
             u32 h;
             GSPGPU_InvalidateDataCache(mc_[i].at, mc_[i].bytes);
             h = mc_sum(mc_[i].at, mc_[i].bytes);
+            if (h != mc_[i].sum) { /* never arrived, or written over since; and how far it is right */
+                const u32 *p = mc_[i].at;
+                unsigned same = 0, w;
+                for (w = 0; w < mc_[i].bytes / 4 && mc_sum(p, (w + 1) * 4) == 0; w++) same++;
+                printf("kh1-move: the place %p from %p: %s; its first word before the copy %08lx, now %08lx, should be %08lx; level 0 %s\n", mc_[i].at, mc_[i].from, h == mc_[i].before ? "AS BEFORE THE COPY" : "something else", mc_[i].head, p[0], mc_[i].first,
+                       p[0] == mc_[i].head ? "as before" : "changed");
+            }
             printf("kh1-move: picture %u: texture %d (%u x %u, %u bytes, form %d, %d smaller) %s: %s; first words %08lx was %08lx\n", mc_[i].frame, (int)(mc_[i].t - tex), mc_[i].t->t.width, mc_[i].t->t.height, mc_[i].bytes, mc_[i].t->t.fmt, mc_[i].t->t.maxLevel,
                    mc_[i].in ? "in" : "out", h == mc_[i].sum ? "the same" : "DIFFERENT", ((u32 *)mc_[i].at)[0], mc_[i].first);
         }
     }
     mc_n = k;
+}
+/* A raw copy of a texture with its smaller sizes.  The emulator (Azahar) does one that is a whole number of its rows of tiles with its own graphics card, and
+ * takes the place copied to for one with smaller sizes of its own: 10,752 bytes of a 32 x 128 became 14,112, and what lay behind it was written over (found
+ * 2027-01-01, KH1_N3DS_SUMS=3).  In two parts, the last of 16 bytes, neither is a whole row, and it copies them as the console does: byte for byte.
+ * Only there: the console gets the one copy it always got */
+static int in_parts = -1; /* KH1_N3DS_COPYWHOLE=1, a test: as before there too */
+static void raw_copy(const void *from, void *to, u32 bytes) {
+    if (in_parts < 0) { s64 v = 0; in_parts = !getenv("KH1_N3DS_COPYWHOLE") && R_SUCCEEDED(svcGetSystemInfo(&v, 0x20000, 0)) && v > 0; printf("kh1-n3ds: textures are copied %s (%ld)\n", in_parts ? "in two parts: an emulator" : "whole", (long)v); } /* (1 Citra, 2 Azahar, 0 a console) */
+    if (in_parts && bytes > 32) {
+        C3D_SyncTextureCopy((u32 *)from, 0, (u32 *)to, 0, bytes - 16, GX_TRANSFER_RAW_COPY(1));
+        C3D_SyncTextureCopy((u32 *)(void *)((u8 *)(uintptr_t)from + bytes - 16), 0, (u32 *)(void *)((u8 *)to + bytes - 16), 0, 16, GX_TRANSFER_RAW_COPY(1));
+    } else C3D_SyncTextureCopy((u32 *)from, 0, (u32 *)to, 0, bytes, GX_TRANSFER_RAW_COPY(1));
+}
+/* (KH1_N3DS_SUMS=3, a test: each copy out of the fast memory once more, to a place of its own with a pattern behind it: how far does it reach) */
+enum { REACH = 48 << 10 };
+static struct { u32 *at; u32 bytes, sum; unsigned frame; u16 w, h, form, lv; } reach_[4];
+static unsigned reach_n[3];
+static void reach_ask(const C3D_Tex *t, u32 bytes) {
+    unsigned i, k;
+    for (i = 0; i < 4 && reach_[i].at; i++) ;
+    if (i == 4 || !(reach_[i].at = linearAlloc(bytes + REACH))) return;
+    for (k = 0; k < (bytes + REACH) / 4; k++) reach_[i].at[k] = 0xA5C3A5C3u;
+    GSPGPU_FlushDataCache(reach_[i].at, bytes + REACH);
+    raw_copy(t->data, reach_[i].at, bytes);
+    reach_[i].bytes = bytes; reach_[i].frame = frame; reach_[i].w = t->width; reach_[i].h = t->height; reach_[i].form = (u16)t->fmt; reach_[i].lv = t->maxLevel;
+}
+static void reach_look(void) {
+    unsigned i, k, n, last;
+    for (i = 0; i < 4; i++) if (reach_[i].at && frame - reach_[i].frame >= 3) {
+        const u32 *p = reach_[i].at + reach_[i].bytes / 4;
+        GSPGPU_InvalidateDataCache(reach_[i].at, reach_[i].bytes + REACH);
+        for (k = n = last = 0; k < REACH / 4; k++) if (p[k] != 0xA5C3A5C3u) { n++; last = k + 1; }
+        for (k = 0; k < reach_[i].bytes / 4 && reach_[i].at[k] == 0xA5C3A5C3u; k++) ;
+        reach_n[0]++; reach_n[1] += n != 0; reach_n[2] += k == reach_[i].bytes / 4;
+        if (n ? reach_n[1] < 40 : reach_n[0] < 120) printf("kh1-reach: picture %u: %u x %u, form %u, %u smaller: %lu bytes asked, %lu written\n", frame, reach_[i].w, reach_[i].h, reach_[i].form, reach_[i].lv, reach_[i].bytes, reach_[i].bytes + last * 4);
+        linearFree(reach_[i].at); reach_[i].at = NULL;
+    }
+    if (frame % 200 == 0) printf("kh1-reach: picture %u: %u copies looked at, %u reached too far, %u never came\n", frame, reach_n[0], reach_n[1], reach_n[2]);
 }
 static bool move(Tex *t, bool in) { /* (the old copy goes when the chip has read it: moved) */
     C3D_Tex v;
@@ -388,7 +526,11 @@ static bool move(Tex *t, bool in) { /* (the old copy goes when the chip has read
     if (movecheck == 2) return false;
     if (*n >= 8 || !C3D_TexInitWithParams(&v, NULL, (C3D_TexInitParams){ t->t.width, t->t.height, t->t.maxLevel, t->t.fmt, GPU_TEX_2D, in })) return false;
     if (!in) GSPGPU_InvalidateDataCache(v.data, t->bytes); /* (what the processor still held of that place would be written over the copy later) */
-    C3D_SyncTextureCopy(t->t.data, 0, v.data, 0, t->bytes, GX_TRANSFER_RAW_COPY(1));
+    { u32 before = 0, head = 0;
+    if (movecheck == 1) { before = mc_sum(v.data, t->bytes); head = *(u32 *)v.data; }
+    if (!in && gpu_sums == 3) reach_ask(&t->t, t->bytes);
+    raw_copy(t->t.data, v.data, t->bytes);
+    if (movecheck == 1 && mc_n < 32) { mc_[mc_n].before = before; mc_[mc_n].head = head; mc_[mc_n].from = t->t.data; } }
     t->moved = frame;
     v.param = t->t.param;
     v.border = t->t.border;
@@ -397,6 +539,7 @@ static bool move(Tex *t, bool in) { /* (the old copy goes when the chip has read
         GSPGPU_InvalidateDataCache(t->t.data, t->bytes);
         mc_[mc_n].t = t; mc_[mc_n].at = v.data; mc_[mc_n].frame = frame; mc_[mc_n].bytes = t->bytes; mc_[mc_n].in = in; mc_[mc_n].first = *(u32 *)t->t.data; mc_[mc_n++].sum = mc_sum(t->t.data, t->bytes);
     }
+    ev(in ? 'I' : 'V', t->t.data, t->bytes, t); ev(in ? 'w' : 'O', v.data, t->bytes, t); /* read from; written to by the chip */
     moved[frame & 1][(*n)++] = t->t;
     t->t = v;
     t->vram = in;
@@ -405,6 +548,8 @@ static bool move(Tex *t, bool in) { /* (the old copy goes when the chip has read
     *(in ? &vram_bytes : &tex_bytes) += t->bytes;
     return true;
 }
+/* (the one being put into the compressed form: gpu_pack_some, below) */
+static struct { Tex *of; void *from; unsigned made, at, blocks; C3D_Tex to; } job;
 static void sums_look(void) { /* eight a picture; one moved or packed since is another place, and is let be */
     static unsigned at;
     unsigned k;
@@ -412,12 +557,19 @@ static void sums_look(void) { /* eight a picture; one moved or packed since is a
     for (k = 0; k < 8 && ntex; k++) {
         Tex *t = &tex[at++ % ntex];
         const unsigned i = (unsigned)(t - tex);
-        if (!t->bytes || t->vram || t->t.data != tex_at[i] || !tex_sum[i]) continue;
+        if (!t->bytes || t->vram || t->t.data != tex_at[i] || !tex_sum[i] || (t->moved && frame - t->moved < 4)) continue;
         sums_n[2]++;
         GSPGPU_InvalidateDataCache(t->t.data, t->bytes);
         if (fold(t->t.data, t->bytes) != tex_sum[i]) {
             unsigned j;
             if (sums_n[3]++ < 60) printf("kh1-sums: picture %u: texture %u (source %u, %u x %u, form %d, made in %u, last drawn in %u) at %p, %lu bytes, is not what it was made as\n", frame, i, t->src, t->t.width, t->t.height, (int)t->t.fmt, t->made, t->used, t->t.data, t->bytes);
+            if (sums_n[3] < 20) {
+                printf("kh1-sums:   4 KiB pieces that changed:");
+                if (part_sum) for (j = 0; j < 64 && j * 4096 < t->bytes; j++) { const u32 *p = (const u32 *)(const void *)((const u8 *)t->t.data + j * 4096); if (fold(p, t->bytes - j * 4096 < 4096 ? t->bytes - j * 4096 : 4096) != part_sum[i * 64 + j]) printf(" %u (%08lx %08lx %08lx)", j, p[0], p[1], p[512 < (t->bytes - j * 4096) / 4 ? 512 : 0]); }
+                if (bit_sum) { printf("; of the first 4 KiB, by 128 bytes, was<now:"); for (j = 0; j < 32 && j * 128 < t->bytes; j++) { const u32 *p = (const u32 *)(const void *)((const u8 *)t->t.data + j * 128); if (fold(p, 128) != bit_sum[i * 64 + j * 2]) printf(" %u(%08lx<%08lx)", j, bit_sum[i * 64 + j * 2 + 1], p[0]); } printf("; the page ends at part %u", (unsigned)((4096 - ((u32)t->t.data & 4095)) / 128)); }
+                printf("; moved %u, judged %d, the job's %p of texture %d\n", t->moved, t->judged, job.of ? job.to.data : NULL, job.of ? (int)(job.of - tex) : -1);
+                ev_of(t->t.data, t->bytes, t->made);
+            }
             for (j = 0; j < ntex; j++) if (j != i && tex[j].bytes && (u8 *)tex[j].t.data < (u8 *)t->t.data + t->bytes && (u8 *)t->t.data < (u8 *)tex[j].t.data + tex[j].bytes) printf("kh1-sums:   texture %u (source %u, made in %u) lies over it: %p, %lu bytes\n", j, tex[j].src, tex[j].made, tex[j].t.data, tex[j].bytes);
             tex_sum[i] = 0;
         }
@@ -426,11 +578,12 @@ static void sums_look(void) { /* eight a picture; one moved or packed since is a
 }
 static void settle(void) {
     if (gpu_sums) sums_look();
+    if (gpu_sums == 3) reach_look();
     if (drawn_n <= 8) dark_at = frame;
     drawn_n = 0;
     unsigned i, k, out;
     C3D_Tex *left = moved[frame & 1]; /* (what the picture before the last left: the chip has read it) */
-    for (i = 0; i < nmoved[frame & 1]; i++) C3D_TexDelete(&left[i]);
+    for (i = 0; i < nmoved[frame & 1]; i++) { ev('F', left[i].data, left[i].size, NULL); C3D_TexDelete(&left[i]); }
     nmoved[frame & 1] = 0;
     if (movecheck == 1) mc_look();
     if (weigh) for (i = 0; i < ntex; i++) if (tex[i].bytes) { /* (the picture before was weighed) */
@@ -442,19 +595,31 @@ static void settle(void) {
         for (i = 0; i < ntex; i++) if (tex[i].bytes && tex[i].heat > 0) { all += tex[i].heat; if (tex[i].vram) fast += tex[i].heat; }
         gpu_stats.fast = (unsigned)(fast * 100 / all);
     }
-    weigh = (frame & 7) == 0;
-    for (i = 0; i < ntex; i++) if (tex[i].bytes && tex[i].vram && frame - tex[i].used > (tight() ? 4u : 60u) && may_go(&tex[i])) drop(&tex[i]);
+    const bool fresh = arriving();
+    { /* (the log's: how soon the new room's are in there) */
+        const unsigned at = frame - dark_at;
+        if (dark_at && (at == 1 || at == 24 || at == 48 || at == 96 || at == 192)) {
+            if (at == 1) arrived_out = arrived_in = arrived_kib = 0;
+            else printf("kh1-n3ds: %u pictures after the dark: %u%% of the screen from the fast memory; %u of the room before's let go at once, %u went in early (%u KiB)\n", at, gpu_stats.fast, arrived_out, arrived_in, arrived_kib);
+        }
+    }
+    weigh = (frame & (fresh ? 3 : 7)) == 0;
+    for (i = 0; i < ntex; i++) if (tex[i].bytes && tex[i].vram) {
+        const bool old = fresh && frame - dark_at > 4 && (int)(tex[i].used - dark_at) <= 0; /* (not drawn since the dark) */
+        if ((old || frame - tex[i].used > (tight() ? 4u : 60u)) && may_go(&tex[i])) { arrived_out += old; drop(&tex[i]); }
+    }
     /* (just arrived, and too little room: the room before's pictures leave the chip's memory at once, and the new ones do not wait to go in.  They lay there for 60
      * pictures with 3 MiB, while the display went without its words: First District, 2026-12-31) */
     if (!tight() && (int)(frame - settled) < 0) return;
-    for (k = 0; k < (tight() ? 6u : 2u); k++) {
+    unsigned kib = 0;
+    for (k = 0; k < (tight() || fresh ? 6u : 2u) && kib < ARRIVE_KIB; k++) {
         Tex *in = NULL;
         for (i = 0; i < ntex; i++) {
             Tex *t = &tex[i];
-            if (t->bytes && !t->vram && t->judged && frame - t->used <= 2 && frame - t->made >= (tight() ? 3u : 30u) && t->heat > 100 && t->bytes <= 1u << 20 && (!in || worth(t) > worth(in))) in = t;
+            if (t->bytes && !t->vram && t->judged && frame - t->used <= 2 && frame - t->made >= (tight() || fresh ? 3u : 30u) && t->heat > 100 && t->bytes <= 1u << 20 && (!in || worth(t) > worth(in))) in = t;
         }
         if (!in) return;
-        if (move(in, true)) continue;
+        if (move(in, true)) { kib += in->bytes >> 10; if (fresh) { arrived_in++; arrived_kib += in->bytes >> 10; } continue; }
         for (out = 0; out < in->bytes; ) {
             Tex *o = NULL;
             for (i = 0; i < ntex; i++) if (tex[i].bytes && tex[i].vram && (!o || worth(&tex[i]) < worth(o))) o = &tex[i];
@@ -462,7 +627,7 @@ static void settle(void) {
             out += o->bytes;
             if (!move(o, false)) { if (!may_go(o)) break; drop(o); } /* (no room outside: made again when it is asked for) */
         }
-        settled = frame + (out ? 3 : 30); /* (its place is there then; nothing worth less: another time) */
+        settled = frame + (out || fresh ? 3 : 30); /* (its place is there then; nothing worth less: another time) */
         return;
     }
 }
@@ -472,7 +637,6 @@ static void settle(void) {
  * again.  They are made as before; the drawing thread, when it has nothing else to do, then goes over one a few blocks at a time and
  * puts the small one in its place between two pictures.  Some blocks are made first and read back as the chip will: below 40 dB in
  * colour or 36 in alpha it stays as it is, and its palette and size are noted.  About half of every world's pass */
-static struct { Tex *of; void *from; unsigned made, at, blocks; C3D_Tex to; } job;
 static u32 poor[128];
 static unsigned npoor;
 static bool same_job(void) { return job.of->bytes && job.of->t.data == job.from && job.of->made == job.made && !job.of->judged; }
@@ -493,7 +657,7 @@ bool gpu_pack_some(unsigned us, bool open) { /* (nothing to do, the usual: no cl
 static bool pack_some(unsigned us, bool open) {
     const unsigned t0 = kh1_n3ds_us();
     unsigned i;
-    if (job.of && !same_job()) { C3D_TexDelete(&job.to); job.of = NULL; } /* (it went, or was made anew) */
+    if (job.of && !same_job()) { ev('X', job.to.data, job.to.size, NULL); C3D_TexDelete(&job.to); job.of = NULL; } /* (it went, or was made anew) */
     if (!job.of) {
         Tex *o = NULL;
         u32 key, colour = 0, alpha = 0, looked = 0, b[4];
@@ -515,6 +679,7 @@ static bool pack_some(unsigned us, bool open) {
             return true;
         }
         if (!C3D_TexInitMipmap(&job.to, o->t.width, o->t.height, GPU_ETC1A4)) return false; /* (no room this time) */
+        ev('P', job.to.data, (u32)C3D_TexCalcTotalSize(job.to.size, job.to.maxLevel), o);
         job.of = o;
         job.from = o->t.data;
         job.made = o->made;
@@ -531,6 +696,7 @@ static bool pack_some(unsigned us, bool open) {
     job.to.param = job.of->t.param;
     job.to.border = job.of->t.border;
     job.to.lodParam = job.of->t.lodParam;
+    ev('Q', job.to.data, (u32)C3D_TexCalcTotalSize(job.to.size, job.to.maxLevel), job.of);
     moved[frame & 1][nmoved[frame & 1]++] = job.of->t;
     tex_bytes -= job.of->bytes;
     job.of->t = job.to;
@@ -551,6 +717,7 @@ unsigned gpu_flat_small, gpu_flat_opened, gpu_flat_again;
 int gpu_flat_room = 1; /* KH1_N3DS_FLATROOM=0, a test: none, as before */
 static bool flat_open(bool flat, unsigned w, unsigned h) {
     if (!flat || !flat_room || w * h > 256 * 128) return false;
+    ev('r', flat_room, FLAT_ROOM, NULL);
     linearFree(flat_room);
     flat_room = NULL;
     gpu_flat_opened++;
@@ -564,7 +731,7 @@ static void flat_again(void) {
     if (flat_room || !gpu_flat_room || (!now && frame % 4)) return;
     for (k = now ? 6 : 1; ; k--) {
         Tex *o = NULL;
-        if ((flat_room = linearAlloc(FLAT_ROOM))) break;
+        if ((flat_room = linearAlloc(FLAT_ROOM))) { ev('R', flat_room, FLAT_ROOM, NULL); break; }
         if (!k) return;
         for (i = 0; i < ntex; i++) if (tex[i].bytes && !tex[i].vram && frame - tex[i].used >= rest && may_go(&tex[i]) && (!o || (int)(tex[i].used - o->used) < 0)) o = &tex[i];
         if (!o) return;
@@ -581,7 +748,7 @@ static void tidy(void) {
     flat_again();
     for (i = 0; i < ntex; i++)
         if (tex[i].bytes && tex[i].gen != src[tex[i].src].gen && may_go(&tex[i])) drop(&tex[i]);
-    while (tex_bytes > gpu_tex_budget && evict(false)) ;
+    while (tex_bytes > gpu_tex_budget && make_room(false)) ;
     while (ntex && !tex[ntex - 1].bytes) ntex--;
 }
 
@@ -612,10 +779,47 @@ static bool workspace(void) {
 static Tex *texture_(const Kf3Draw *d, int pal, const Vert *in);
 static volatile u8 lost[GPU_SOURCES];
 static bool letter_small(const Kf3Draw *d, const Vert *in);
+/* A wall that fades from one palette to another (platform/fade.h): its texture in the one and in the other, which stay, and by how much the combiner is to
+ * mix them, instead of a texture made for this picture alone.  Both palettes must have been named before (one that is another every picture would be two made
+ * for one).  KH1_N3DS_FADE=0, a test: made every time, as before */
+static int fade_on = -1;
+unsigned gpu_fades[3]; /* draws of a mixed palette: by the combiner; its palettes new, or no room; textures made for them */
+static Tex *faded(const Kf3Draw *d, int pal, const Vert *in) {
+    const KH1Fade *f;
+    Tex *two[2];
+    unsigned k, hash, at[2], by;
+    if (fade_on < 0) fade_on = getenv("KH1_N3DS_FADE") ? atoi(getenv("KH1_N3DS_FADE")) : 1;
+    if (!fade_on || pal < 0 || (unsigned)pal >= GPU_PALETTES || d->tex < 0 || (unsigned)d->tex >= GPU_SOURCES || src[d->tex].fmt != GPU_SRC_P8) return NULL;
+    f = &kh1_fades[pal_hash[pal] % KH1_FADES];
+    if (f->hash != pal_hash[pal]) return NULL;
+    at[0] = f->a; at[1] = f->b; by = f->by;
+    __sync_synchronize();
+    if (f->hash != pal_hash[pal] || at[0] >= KH1_FADE_PALS || at[1] >= KH1_FADE_PALS || by > 128) return NULL;
+    for (k = 0; k < 2; k++) {
+        const KH1FadePal *p = &kh1_fade_pals[at[k]];
+        hash = p->hash;
+        if (!hash || p->seen < 2) { gpu_fades[1]++; return NULL; }
+        if (pal_hash[GPU_PALETTES + at[k]] != hash) {
+            gpu_palette(GPU_PALETTES + at[k], (const uint32_t *)p->col);
+            if (pal_hash[GPU_PALETTES + at[k]] != hash) { gpu_fades[1]++; return NULL; } /* (another was being written there) */
+        }
+    }
+    for (k = 0; k < 2; k++) {
+        const unsigned was = gpu_stats.built;
+        if (!(two[k] = texture_(d, (int)(GPU_PALETTES + at[k]), in))) { gpu_fades[1]++; return NULL; }
+        gpu_fades[2] += gpu_stats.built - was;
+    }
+    if (two[0]->full || two[1]->full || two[0]->t.width != two[1]->t.width || two[0]->t.height != two[1]->t.height) { gpu_fades[1]++; return NULL; }
+    fade_with = two[1];
+    fade_by = (by * 255 + 64) / 128;
+    gpu_fades[0]++;
+    return two[0];
+}
 static Tex *texture(const Kf3Draw *d, int pal, const Vert *in) {
     unsigned was = gpu_stats.built;
     u64 t0 = svcGetSystemTick();
-    Tex *t = texture_(d, pal, in);
+    Tex *t = kh1_fade_n ? faded(d, pal, in) : NULL;
+    if (!t) t = texture_(d, pal, in);
     if (gpu_stats.built != was) {
         unsigned us = (unsigned)((svcGetSystemTick() - t0) * 1000 / (SYSCLOCK_ARM11 / 1000));
         gpu_stats.build_us += us;
@@ -683,7 +887,7 @@ static Tex *texture_(const Kf3Draw *d, int pal, const Vert *in) {
     const bool lesser = flat && gpu_text && letter_small(d, in); /* (letters made smaller: with smaller copies) */
     indexed = s->fmt == GPU_SRC_P8 || s->fmt == GPU_SRC_P4;
     if (indexed) {
-        if (pal < 0 || (unsigned)pal >= GPU_PALETTES) { unmade("no palette", d, pal); return NULL; }
+        if (pal < 0 || (unsigned)pal >= PALS) { unmade("no palette", d, pal); return NULL; }
         hash = pal_hash[pal];
     }
     raw = lights(d) && d->pipe.sh.tcc && (indexed ? pal_over[pal] : s->fmt == GPU_SRC_RGBA8 && !s->texa && s->over == s->gen + 1);
@@ -740,6 +944,11 @@ static Tex *texture_(const Kf3Draw *d, int pal, const Vert *in) {
                 if (there) { linearFree(there); e->small = false; e->gen = s->gen - 1; gpu_whole_n++; continue; }
                 e->ask = frame + 40;
             }
+            /* no such megabyte, but pictures nobody has seen for two seconds: one of them goes */
+            else if (e->small && !flat && gpu_whole && keep_used > 0 && !tight() && frame - whole_at >= 8 && (int)(frame - e->ask) >= 0) {
+                whole_at = frame;
+                if (!old_goes(60, false)) e->ask = frame + 40;
+            }
             *q = (u16)(e - tex);
             if (e->used != frame) { e->used = frame; drawn_n++; use_note(e, false); }
             return e;
@@ -789,7 +998,7 @@ static Tex *texture_(const Kf3Draw *d, int pal, const Vert *in) {
             if (raw) full = 1;
         }
         fmt = what & 1 ? GPU_RGB565 : what & 2 ? GPU_RGBA5551 : GPU_RGBA8;
-        while (!(x = gpu_mips && (!flat || lesser) ? C3D_TexInitMipmap(&t->t, (u16)w, (u16)h, fmt) : C3D_TexInit(&t->t, (u16)w, (u16)h, fmt)) && (evict(false) || flat_open(flat, w, h))) ;
+        while (!(x = gpu_mips && (!flat || lesser) ? C3D_TexInitMipmap(&t->t, (u16)w, (u16)h, fmt) : C3D_TexInit(&t->t, (u16)w, (u16)h, fmt)) && (make_room(flat) || flat_open(flat, w, h))) ;
         if (x) {
             const int form = what & 1 ? TM_565 : what & 2 ? TM_5551 : TM_RGBA8;
             if (indexed) tm_indexed(&shape, s->fmt == GPU_SRC_P4, lut, form, t->t.maxLevel + 1u, t->t.data, work);
@@ -824,7 +1033,7 @@ static Tex *texture_(const Kf3Draw *d, int pal, const Vert *in) {
     if (gpu_tex_drop && !flat && w * h > 128 * 128 && w > 8 && h > 8) { halve(work, w, h); w /= 2; h /= 2; }
     fmt = all >> 24 == 255 ? GPU_RGB565 : half ? GPU_RGBA5551 : GPU_RGBA8;
     while (!(gpu_mips && (!flat || lesser) ? C3D_TexInitMipmap(&t->t, (u16)w, (u16)h, fmt) : C3D_TexInit(&t->t, (u16)w, (u16)h, fmt)))
-        if (!evict(false) && !flat_open(flat, w, h)) { /* no room at all: a smaller copy rather than none */
+        if (!make_room(flat) && !flat_open(flat, w, h)) { /* no room at all: a smaller copy rather than none */
             if (!t->small) t->whole = w * h * (fmt == GPU_RGBA8 ? 4u : 2u) * 4 / 3 + 1024;
             t->small = true; t->ask = frame + 40;
             if (flat) { gpu_flat_small++; flat_missed = frame; }
@@ -866,6 +1075,11 @@ made:
     if (gpu_sums) {
         if (!tex_sum) { tex_sum = calloc(TEX_MAX, 4); tex_at = calloc(TEX_MAX, sizeof *tex_at); }
         if (tex_sum && tex_at) { tex_sum[t - tex] = fold(t->t.data, t->bytes); tex_at[t - tex] = t->t.data; }
+        ev('M', t->t.data, t->bytes, t);
+        if (!bit_sum) bit_sum = calloc(TEX_MAX * 64, 4);
+        if (bit_sum) { unsigned k_; for (k_ = 0; k_ < 32 && k_ * 128 < t->bytes; k_++) { const u32 *p_ = (const u32 *)(const void *)((const u8 *)t->t.data + k_ * 128); bit_sum[(t - tex) * 64 + k_ * 2] = fold(p_, 128); bit_sum[(t - tex) * 64 + k_ * 2 + 1] = p_[0]; } }
+        if (!part_sum) part_sum = calloc(TEX_MAX * 64, 4);
+        if (part_sum) { unsigned k_; for (k_ = 0; k_ < 64 && k_ * 4096 < t->bytes; k_++) part_sum[(t - tex) * 64 + k_] = fold((const u32 *)(const void *)((const u8 *)t->t.data + k_ * 4096), t->bytes - k_ * 4096 < 4096 ? t->bytes - k_ * 4096 : 4096); }
     }
     use_note(t, true);
     if (gpu_log && gpu_log[0]) {
@@ -907,17 +1121,12 @@ const void *gpu_source_of(unsigned id, uint32_t s[5], uint32_t *bytes) {
 const uint32_t *gpu_palette_of(unsigned id) { return pals[id]; }
 
 void gpu_palette(unsigned id, const uint32_t *col) {
-    u32 h = 2166136261u;
     unsigned i;
-    if (id >= GPU_PALETTES) return;
+    if (id >= PALS) return;
     memcpy(pals[id], col, 1024);
     pal_over[id] = 0;
     for (i = 0; i < 256; i++) if (pals[id][i] > 0x80FFFFFFu) { pal_over[id] = 1; break; }
-    for (i = 0; i < 256; i++) { /* the shift: a product alone never brings the top bits (the alphas) down, so pairs of them cancel */
-        h = (h ^ pals[id][i]) * 16777619u;
-        h ^= h >> 15;
-    }
-    pal_hash[id] = h ? h : 1;
+    pal_hash[id] = kh1_pal_hash((const unsigned *)pals[id]);
 }
 
 void gpu_sources_clear(void) {
@@ -936,7 +1145,7 @@ bool gpu_init(void) {
     queue_list_bytes = gpu_list_kib * 1024 / 2; /* (two lists, queue.c's) */
     if (!C3D_Init(4096)) return false;
     tex = calloc(TEX_MAX, sizeof *tex);
-    pals = calloc(GPU_PALETTES, sizeof *pals);
+    pals = calloc(PALS, sizeof *pals);
     vbuf[0] = linearAlloc(VERT_MAX * sizeof(Vert));
     vbuf[1] = linearAlloc(VERT_MAX * sizeof(Vert));
     screen = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, -1);
@@ -1004,12 +1213,50 @@ static void target_give(void) {
     memset(&off[o], 0, sizeof off[o]);
 }
 
+/* a picture has just been begun, nothing is in it: the one before still lies in the 3D target */
+static void last_keep(void) {
+    const int m = main_tgt;
+    if (!last_want || frame - last_want > 30 || m < 0 || !off[m].rt || (int)(frame - last_wait) < 0) return;
+    if (last_there && (shown_tex.width != off[m].t.width || shown_tex.height != off[m].t.height)) return;
+    if (!last_there) {
+        while (!(last_there = C3D_TexInit(&shown_tex, off[m].t.width, off[m].t.height, GPU_RGBA8)) && evict(false)) ;
+        if (!last_there) {
+            last_wait = frame + 30;
+            printf("kh1-n3ds: picture %u: no room to keep the picture shown last\n", frame);
+            return;
+        }
+        C3D_TexSetFilter(&shown_tex, GPU_LINEAR, GPU_LINEAR);
+        C3D_TexSetWrap(&shown_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+        GSPGPU_FlushDataCache(shown_tex.data, shown_tex.size); /* (nothing of ours over it later) */
+        printf("kh1-n3ds: picture %u: the picture shown last is kept (%u KiB), for a draw that lays it over the next\n", frame, (unsigned)(shown_tex.size >> 10));
+    }
+    C3D_SyncTextureCopy(off[m].t.data, 0, shown_tex.data, 0, shown_tex.size, GX_TRANSFER_RAW_COPY(1));
+    last_made = frame;
+    gpu_lasts[0]++;
+}
+
+/* the slider: none of it costs anything while it is down.  KH1_N3DS_STEREO=0..1, a test: as if it stood there; KH1_N3DS_STEREOAT=distance of what lies on the screen */
+extern void C3Di_DirtyUniforms(GPU_SHADER_TYPE type);
+static bool eyes_want(void) {
+    static float test = -2;
+    static unsigned down;
+    float s;
+    if (test < -1) { const char *e = getenv("KH1_N3DS_STEREO"), *a = getenv("KH1_N3DS_STEREOAT"); test = e ? (float)atof(e) : -1; if (a && atof(a) > 1) eye_at = (float)atof(a); }
+    s = test >= 0 ? test : gpu_no_depth ? 0 : osGet3DSliderState();
+    if (!(s > 0.02f)) { if (++down > 120) queue_eyes_room(false); return false; }
+    down = 0;
+    while (!queue_eyes_room(true)) if (!evict(false)) return false;
+    eye_far = (s > 1 ? 1 : s) * 0.014f; /* (5.6 dots of the screen between the two at the horizon) */
+    return true;
+}
 static void ab_turn(void);
 static bool now_ok; /* the shader holds the draw's own colour and fog as the short programs take them */
 bool gpu_frame_begin(bool vsync) {
     if (target_room) target_give();
+    if (last_there && frame - last_want > 60) { C3D_TexDelete(&shown_tex); last_there = false; } /* (nobody asks for it any more) */
     if (vsync) C3D_FrameSync();
     if (!open_frame()) return false;
+    last_keep();
     frame++;
     ab_turn();
     tidy();
@@ -1018,6 +1265,16 @@ bool gpu_frame_begin(bool vsync) {
     vn = 0;
     now_ok = false;
     memset(sent_ok, 0, sizeof sent_ok);
+    eye_n = 0;
+    eye_deep = -1;
+    if ((eyes = eyes_want())) { /* the list is to stand for itself: all the library keeps is sent anew, as after HOME */
+        gpu_eyes[0]++;
+        short_now = false; /* (the short programs put a corner down by its matrix alone and know no shift) */
+        queue_eyes_from();
+        LIB_FLAGS |= 0xFC005FFCu | (__C3D_Context[70] ? 1u << 23 : 0) | (__C3D_Context[71] ? 1u << 24 : 0) | (__C3D_Context[72] ? 1u << 25 : 0);
+        C3Di_DirtyUniforms(GPU_VERTEX_SHADER);
+        values_wait = true;
+    }
     memset(&C3D_FVUnifDirty[GPU_VERTEX_SHADER][VSH_FVEC_mats], 0, MATS * 4 * sizeof(bool)); /* (after HOME the library would send its own, never set) */
     ring = NULL;
     bound = NULL;
@@ -1055,6 +1312,7 @@ bool gpu_smooth;
 bool gpu_trying; /* (chiptest/main.c) */
 static void aim(unsigned tgt) {
     cur_tgt = tgt;
+    eye_deep = -1;
     last_ok = false;
     C3D_FrameDrawOn(off[tgt].rt);
     C3D_SetViewport(0, 0, off[tgt].pw, off[tgt].ph);
@@ -1142,17 +1400,27 @@ static void state(const Kf3Draw *d, bool textured) {
     static const GPU_TESTFUNC inv[8] = { GPU_ALWAYS, GPU_NEVER, GPU_GEQUAL, GPU_GREATER, GPU_NOTEQUAL, GPU_LESS, GPU_LEQUAL, GPU_EQUAL };
     const Kf3Pipe *p = &d->pipe;
     const Kf3Shader *k = &p->sh;
-    C3D_TexEnv *e = C3D_GetTexEnv(0);
+    const int mixed = textured && fade_with ? 1 : 0; /* (the first step mixes the two textures, the others come one later) */
+    const GPU_TEVSRC texel = mixed ? GPU_PREVIOUS : GPU_TEXTURE0;
+    C3D_TexEnv *e = C3D_GetTexEnv(mixed);
     const bool grey = k->tfx == 6; /* (cmdbuf.c TINT_GREY_TFX: the 3D picture's green in all three, for the script's filter: host/ovr/screentint.c) */
     int i, decal = (k->tfx & 3) == 1 || grey;
     u32 write = (u32)(p->mask & 15) | (p->zwrite ? GPU_WRITE_DEPTH : 0);
+    if (mixed) {
+        C3D_TexEnv *o = C3D_GetTexEnv(0);
+        C3D_TexEnvInit(o);
+        C3D_TexEnvSrc(o, C3D_RGB, GPU_TEXTURE2, GPU_TEXTURE0, GPU_CONSTANT); /* (the first x the third + the second x (1 - the third)) */
+        C3D_TexEnvFunc(o, C3D_RGB, GPU_INTERPOLATE);
+        C3D_TexEnvSrc(o, C3D_Alpha, GPU_TEXTURE0, 0, 0);
+        C3D_TexEnvColor(o, fade_by * 0x010101u | 0xFF000000u);
+    }
     C3D_TexEnvInit(e);
     if (textured && decal) {
-        C3D_TexEnvSrc(e, C3D_RGB, GPU_TEXTURE0, 0, 0);
+        C3D_TexEnvSrc(e, C3D_RGB, texel, 0, 0);
         if (grey) C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_G, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR);
     }
     else if (textured) {
-        C3D_TexEnvSrc(e, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, 0);
+        C3D_TexEnvSrc(e, C3D_RGB, texel, GPU_PRIMARY_COLOR, 0);
         C3D_TexEnvFunc(e, C3D_RGB, GPU_MODULATE);
         C3D_TexEnvScale(e, C3D_RGB, GPU_TEVSCALE_2);
     } else C3D_TexEnvSrc(e, C3D_RGB, GPU_PRIMARY_COLOR, 0, 0);
@@ -1165,7 +1433,7 @@ static void state(const Kf3Draw *d, bool textured) {
         C3D_TexEnvScale(e, C3D_Alpha, glow == 1 ? GPU_TEVSCALE_1 : GPU_TEVSCALE_2); /* (here 0xFF is 1 for the next steps) */
         if (glow == 2 && !(textured && k->tcc)) C3D_TexEnvScale(e, C3D_Alpha, GPU_TEVSCALE_1);
     }
-    e = C3D_GetTexEnv(1);
+    e = C3D_GetTexEnv(mixed + 1);
     C3D_TexEnvInit(e);
     if (k->fog && gpu_trial != TRIAL_NO_FOG) {
         C3D_TexEnvSrc(e, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, GPU_TEXTURE1);
@@ -1173,9 +1441,9 @@ static void state(const Kf3Draw *d, bool textured) {
         C3D_TexEnvFunc(e, C3D_RGB, GPU_INTERPOLATE);
         C3D_TexEnvColor(e, d->u.fogcol | 0xFF000000u);
     }
-    for (i = 2; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
+    for (i = mixed + 2; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
     if (glow) {
-        e = C3D_GetTexEnv(2);
+        e = C3D_GetTexEnv(mixed + 2);
         C3D_TexEnvSrc(e, C3D_RGB, GPU_PREVIOUS, GPU_PREVIOUS, 0);
         C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA, 0);
         C3D_TexEnvFunc(e, C3D_RGB, GPU_MODULATE);
@@ -1746,7 +2014,7 @@ static void skin16(const Kf3Draw *d, const float *mats, unsigned mlo, const u32 
                     j -= j < tris ? j : tris;
                 }
                 part_.nv = n;
-                if (n) { warm(drawn, &part_, mats, mlo, few, NULL); drawn->now = was + (drawn->now - was) * (float)all / (float)(n / 3); }
+                if (n) { warm(drawn, &part_, mats, mlo, few, NULL); drawn->now = was + (drawn->now - was) * (float)all / (float)(n / 3); if (fade_with) fade_with->now = drawn->now; }
             }
             kh1_n3ds_phase = 7;
             use(shorter && sound(mats + ((unsigned)skb.first - mlo) * 16) ? &short_prog[SHORT_S] : &prog);
@@ -2230,19 +2498,53 @@ static bool letters(const Kf3Draw *d, Vert *v) { /* true: small ones, to be draw
         }
     return small && d->pipe.blend && !d->pipe.eq;
 }
+static bool bound2; /* the third unit has a texture (fade_with) */
+static C3D_Tex *bound2_as;
+/* and none again.  C3D_TexBind(2, NULL) reads the texture it is given, and there is none: an access to address 12, which stops a console (the emulator only tells
+ * of it).  So the library's own note of it is emptied, where it is where this version keeps it; if not, the fog's small one is left there */
+#define LIB_TEX2 __C3D_Context[72]
+static void unit2_off(void) {
+    if (LIB_TEX2 == (u32)(uintptr_t)bound2_as) { LIB_TEX2 = 0; LIB_FLAGS |= 1u << 25; }
+    else C3D_TexBind(2, &ramp);
+    bound2 = false;
+}
 static bool ready(const Kf3Draw *d, int pal, const Vert *in) {
     bool textured = d->pipe.sh.tex != 0 && gpu_trial != TRIAL_NO_TEXTURES;
+    static unsigned last_fade;
+    unsigned fade;
     drawn = NULL;
+    fade_with = NULL;
     if (d->cls == 1 || d->cls == 2) return left_out(d, "lines or points");
     if (d->pipe.sh.setup) return left_out(d, "a setup program");
     if (!list_room()) return left_out(d, "the command list is full");
     if (textured && d->src) {
         unsigned s = d->src - 1u, gw = s < TARGETS ? off[s].w : 1, gh = s < TARGETS ? off[s].h : 1;
-        if (s < TARGETS && off[s].screen && main_tgt >= 0) s = (unsigned)main_tgt; /* (the display: the 3D target's picture, over its height) */
+        C3D_Tex *from = NULL;
+        if (s < TARGETS && off[s].screen && main_tgt >= 0) { /* (the display: the 3D target's picture, over its height) */
+            s = (unsigned)main_tgt;
+            if (last_on < 0) last_on = getenv("KH1_N3DS_LAST") ? atoi(getenv("KH1_N3DS_LAST")) : 1;
+            /* Onto that very target: the picture shown last.  Only the game's own screen-wide rectangle (func_00102da8: two triangles, no matrices, 512 wide).  A hit's
+             * glass shapes (Clayton, Hook: 96 triangles with the display on them, 1024 wide) read it too, and there its place on the wide screen is not worked out:
+             * the command menu stood beside itself.  Those stay left out, as they always were */
+            if (s == cur_tgt && last_on && !d->nmat && d->nv == 6 && d->tw == 9) {
+                last_want = frame;
+                if (!last_there || frame - last_made > 1) return left_out(d, "the picture shown last, not kept yet");
+                from = &shown_tex;
+                gpu_lasts[1]++;
+                if (getenv("KH1_N3DS_LASTLOG") && (gpu_lasts[1] < 16 || gpu_lasts[1] % 64 == 0)) { /* (a test's: where it lies and what it reads) */
+                    unsigned i;
+                    printf("kh1-last: picture %u: program %d, class %d, %u corners, tw %d th %d wtex %d, target %u x %u drawn %u x %u:", frame, (int)d->vert, (int)d->cls, (unsigned)d->nv, (int)d->tw, (int)d->th, (int)d->wtex,
+                           off[s].w, off[s].h, off[s].pw, off[s].ph);
+                    for (i = 0; in && ready_idx && i < d->nv && i < 6; i++) { const Vert *c = &in[ready_idx[i]]; printf(" (%.4g %.4g %.4g; %.5g %.5g)", (double)c->x, (double)c->y, (double)c->z, (double)c->s, (double)c->t); }
+                    printf("\n");
+                }
+            }
+        }
         if (s >= TARGETS || !off[s].rt) return left_out(d, "a target never drawn");
-        if (s == cur_tgt) return left_out(d, "its own target"); /* (its own target: as host/vita/gxm.c) */
+        if (s == cur_tgt && !from) return left_out(d, "its own target"); /* (its own target: as host/vita/gxm.c) */
+        if (!from) from = &off[s].t;
         off[s].used = frame;
-        C3D_TexBind(0, &off[s].t); /* drawn by this chip: row 0 first */
+        C3D_TexBind(0, from); /* drawn by this chip: row 0 first */
         /* the coordinates are over 2^TW x 2^TH of the game's pixels, or (wtex) the target's whole width, or all of it (2) */
         uvm_now[0] = (d->wtex ? 1.0f : (float)(1 << d->tw) / (float)gw) * (float)off[s].pw / off[s].t.width;
         uvm_now[1] = (d->wtex == 2 ? 1.0f : (float)(1 << d->th) / (float)gh) * (float)off[s].ph / off[s].t.height;
@@ -2280,10 +2582,22 @@ static bool ready(const Kf3Draw *d, int pal, const Vert *in) {
             C3D_TexSetLodBias(f, -0.5f);
             C3D_TexBind(0, f);
         } else C3D_TexBind(0, again == A_TINY ? &again_tex : &t->t);
+        if (fade_with) { /* (read as the first is: its full size alone, where that is) */
+            if (t->t.maxLevel && gpu_sharp && d->pipe.blend && (d->pipe.eq || d->pipe.fd == 1 || !d->nmat)) {
+                static C3D_Tex full2[2];
+                static unsigned turn2;
+                C3D_Tex *f = &full2[turn2 ^= 1];
+                *f = fade_with->t;
+                f->maxLevel = 0;
+                C3D_TexBind(2, bound2_as = f);
+            } else C3D_TexBind(2, bound2_as = again == A_TINY ? &again_tex : &fade_with->t);
+            bound2 = true;
+        }
         drawn = t;
         uvm_now[0] = t->su; uvm_now[1] = t->sv; uvm_now[2] = t->ou; uvm_now[3] = t->ov;
         C3D_FVUnifSet(GPU_VERTEX_SHADER, VSH_FVEC_uvm, t->su, t->sv, t->ou, t->ov);
     }
+    if (eyes && (int)cur_tgt == main_tgt) eye_row(d->nmat || d->pipe.ztest == 2);
     if (!last_ok || last_tex != textured || own_by != by) C3D_FVUnifSet(GPU_VERTEX_SHADER, VSH_FVEC_quse, textured, !textured, !by, (float)(by & 0xFF));
     if (!last_ok || own_byc != byc) C3D_FVUnifSet(GPU_VERTEX_SHADER, VSH_FVEC_dcol, (float)(byc & 0xFF), (float)(byc >> 8 & 0xFF), (float)(byc >> 16 & 0xFF), (float)(byc >> 24));
     if (by && (!last_ok || own_by != by || own_byc != byc || !now_ok)) { /* (the same, as the short programs hand it on) */
@@ -2305,6 +2619,10 @@ static bool ready(const Kf3Draw *d, int pal, const Vert *in) {
     }
     if (glow != last_glow) last_ok = false;
     last_glow = glow;
+    fade = fade_with ? 0x100 | fade_by : 0;
+    if (fade != last_fade) last_ok = false;
+    last_fade = fade;
+    if (!fade && bound2) unit2_off();
     if (!last_ok || last_tex != textured || last.cull != d->cull || !last.nmat != !d->nmat || memcmp(&last.sx0, &d->sx0, 8) ||
         memcmp(&last.pipe, &d->pipe, sizeof d->pipe) || memcmp(&last.u, &d->u, sizeof d->u)) {
         kh1_n3ds_phase = 5;
@@ -2348,6 +2666,7 @@ void gpu_draw(const Kf3Draw *d, int pal, const float *mats, const void *verts) {
 /* a texture as it is, over what is there */
 static void plain_state(void) {
     int i;
+    if (bound2) unit2_off();
     for (i = 0; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
     C3D_TexEnvSrc(C3D_GetTexEnv(0), C3D_Both, GPU_TEXTURE0, 0, 0);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
@@ -2365,6 +2684,7 @@ static void show_main(u32 shade) {
     unsigned i;
     if (vn + 6 > VERT_MAX) return;
     C3D_FrameDrawOn(screen);
+    eye_deep = -1;
     C3D_FVUnifSet(GPU_VERTEX_SHADER, VSH_FVEC_sx, 0, -1, 0, 0);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, VSH_FVEC_sy, -1, 0, 0, 0);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, VSH_FVEC_uvm, s, t, 0, 0);
@@ -2632,8 +2952,19 @@ void gpu_frame_end(bool show, u32 shade) {
     bool over = over_tgt >= 0 && over_tgt < (int)TARGETS && off[over_tgt].rt, alone_ = film != NULL;
     if (film) show_film();
     else if ((show || over) && main_tgt >= 0) {
+        if (eyes) queue_eyes_to();
         show_main(shade);
         if (over && !sm_hides()) show_overlay();
+        if (eyes) {
+            if (sm_up()) sm_draw();
+            if (queue_eyes_turn(screen, eye_word, eye_n)) {
+                last_ok = aimed = false;
+                bound = NULL;
+                memset(sent_ok, 0, sizeof sent_ok);
+                show_main(shade);
+                if (over && !sm_hides()) show_overlay();
+            } else if (gpu_eyes[1]++ < 20) printf("kh1-n3ds: picture %u: no room for the right eye's list\n", frame);
+        }
         probe_draw();
     }
     if (sm_up() && (film || ((show || over) && main_tgt >= 0))) sm_draw();

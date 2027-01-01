@@ -567,6 +567,85 @@ static void put_at(u32 psm, u32 a, u32 v) {
 
 static void put(u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 v) { put_at(psm, kh1_gsmem_addr(psm, bp, bw, x, y), v); }
 
+/* 2027-01-01 (KH1 3DS: a room whose walls fade from one palette to another paints 32 palettes a picture, 8,192 pixels, and copies as many:
+ * 15 ms of the graphics side by wr32 and put_at).  A store's marks are the same for every pixel of a block: they are left once a run of pixels in
+ * one block (run_in: the page touched, a draw's bits cleared), and once more at the run's first changed byte (run_new).  The block's
+ * store number (wst) moves by one a run that changes it, not one a pixel: it is only ever asked whether it is the same.  kh1_gsmem_runs 0: as before */
+int kh1_gsmem_runs = 1;
+u32 kh1_gsmem_run_n[4]; /* sprites, copies, textures read, blocks of an upload */
+typedef struct { u32 b, bits; int k, changed; } Run; /* the block, the word bits stored, PROV's kind */
+#define RUN_NONE (~0u)
+static __inline__ void run_in(Run *r, u32 b) {
+    u32 pg = b >> 5 & 511;
+    r->b = b;
+    r->changed = 0;
+    TOUCHED(pg);
+    if (page_drawn[pg] & r->bits) {
+        PW_AND(page_drawn, pg, ~r->bits);
+        marks++;
+    }
+}
+__attribute__((hot)) static void run_new(Run *r) {
+    u32 b = r->b & 16383, pg = b >> 5;
+    Blk *q = &BK(b);
+    page_ver[pg] = q->ver = ver_now;
+    q->hok = 0;
+    q->wst = ++wst_now;
+    PROV(b, r->k);
+    PW_SET(page_seq, pg, seq);
+    marks++;
+    r->changed = 1;
+}
+static __inline__ void vm_w(u32 w, u32 v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    __builtin_memcpy(vm + w * 4, &v, 4);
+#else
+    u8 *p = vm + w * 4;
+    p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24;
+#endif
+}
+static int bits16(u32 psm);
+static __inline__ u32 blk_sh(u32 psm) { return bits16(psm) ? 7 : psm == KH1_PSMT8 ? 8 : psm == KH1_PSMT4 ? 9 : 6; } /* (blk_of's) */
+/* put_at in a run */
+static __inline__ void run_put(Run *r, u32 psm, u32 a, u32 v) {
+    u32 o;
+    switch (psm) {
+    case KH1_PSMT8:
+        if (vm[a] == (u8)v) return;
+        vm[a] = (u8)v;
+        break;
+    case KH1_PSMT4: {
+        u8 n = a & 1 ? (vm[a >> 1] & 0x0F) | (v & 15) << 4 : (vm[a >> 1] & 0xF0) | (v & 15);
+        if (vm[a >> 1] == n) return;
+        vm[a >> 1] = n;
+        break;
+    }
+    case KH1_PSMCT16: case KH1_PSMCT16S: case KH1_PSMZ16: case KH1_PSMZ16S:
+        if ((u32)(vm[a * 2] | vm[a * 2 + 1] << 8) == (v & 0xFFFF)) return;
+        vm[a * 2] = v; vm[a * 2 + 1] = v >> 8;
+        break;
+    default: /* (the formats of CT32's words: what r->bits leaves out stays) */
+        o = ld32(a);
+        switch (psm) {
+        case KH1_PSMCT24: case KH1_PSMZ24: v = (o & 0xFF000000u) | (v & 0xFFFFFF); break;
+        case KH1_PSMT8H:  v = (o & 0x00FFFFFF) | v << 24; break;
+        case KH1_PSMT4HL: v = (o & 0xF0FFFFFFu) | (v & 15) << 24; break;
+        case KH1_PSMT4HH: v = (o & 0x0FFFFFFF) | v << 28; break;
+        }
+        if (o == v) return;
+        vm_w(a, v);
+    }
+    if (!r->changed) run_new(r);
+}
+static u32 psm_bits(u32 psm);
+static void run_begin(Run *r, u32 psm) {
+    int own = bits16(psm) || psm == KH1_PSMT8 || psm == KH1_PSMT4;
+    r->b = RUN_NONE;
+    r->bits = own ? ~0u : psm_bits(psm);
+    r->k = !own;
+    r->changed = 0;
+}
+
 /* Session 135 (the Vita's speed, docs/vita-build.md "Speed"): a rectangle's addresses as a column part
  * plus a row part, so the sprites and the present compute two short tables instead of the swizzle for
  * every pixel.  The CT32 / CT16 / CT16S layouts' block and in-block numbers are fields of x's and y's
@@ -848,6 +927,14 @@ void kh1_gsmem_trxdir(u32 dir, u32 bb_lo, u32 bb_hi, u32 pos_lo, u32 pos_hi, u32
         }
         u32 t0 = &kh1_vu1_clock && kh1_vu1_clock ? kh1_vu1_clock() : 0;
         kh1_gsmem_cp_n++;
+#ifdef KH1_N3DS
+        { /* (each kind of copy told of once) */
+            static u32 had[24], nhad;
+            u32 kind = spsm | dpsm << 6 | (w & 0x3FF) << 12 | (h & 0x3FF) << 22, q;
+            for (q = 0; q < nhad && had[q] != kind; q++) ;
+            if (q == nhad && nhad < 24) { had[nhad++] = kind; printf("kh1-gsmem: a copy of %u x %u from format %02x at %u,%u (%x/%u) to %02x at %u,%u (%x/%u)\n", w, h, spsm, sx, sy, sbp, sbw, dpsm, dx, dy, dbp, dbw); }
+        }
+#endif
         kh1_gsmem_cp_px += w * h;
         if (kh1_gsmem_cpblk && spsm == dpsm && cp_blocks(spsm, sbp, sbw, sx, sy, dbp, dbw, dx, dy, w, h)) {
             kh1_gsmem_cp_blk++; /* 2026-11-13 (gs-ops): whole blocks */
@@ -895,16 +982,22 @@ static int addr_rect(u32 psm, u32 bp, u32 bw, u32 x0, u32 y0, u32 w, u32 h, u32 
             for (x = 0; x < bwid; x++) place[psm][y * bwid + x] = (u16)(kh1_gsmem_addr(psm, 0, 1, x, y) - a0);
         made[psm] = 1;
     }
-    bx0 = x0 / bwid;
-    nb = (x0 + w - 1) / bwid - bx0 + 1;
-    for (y = 0; y < h; y++) {
-        u32 yy = y0 + y;
-        const u16 *pl = place[psm] + (yy % bhgt) * bwid;
-        if (y == 0 || yy % bhgt == 0) /* a new row of blocks: their starts */
-            for (i = 0; i < nb; i++) base[i] = kh1_gsmem_addr(psm, bp, bw, (bx0 + i) * bwid, yy - yy % bhgt);
-        for (x = 0; x < w; x++) {
-            u32 xx = x0 + x;
-            *out++ = base[xx / bwid - bx0] + pl[xx % bwid];
+    { /* (2027-01-01: the sizes are powers of two, and this machine divides in a call: a row's part in one block at a time) */
+        u32 ws = bwid == 32 ? 5 : bwid == 16 ? 4 : 3, hm = bhgt - 1, wm = bwid - 1, end = x0 + w;
+        if (!w) return 1;
+        bx0 = x0 >> ws;
+        nb = ((end - 1) >> ws) - bx0 + 1;
+        for (y = 0; y < h; y++) {
+            u32 yy = y0 + y;
+            const u16 *pl = place[psm] + ((yy & hm) << ws);
+            if (y == 0 || !(yy & hm)) /* a new row of blocks: their starts */
+                for (i = 0; i < nb; i++) base[i] = kh1_gsmem_addr(psm, bp, bw, (bx0 + i) << ws, yy & ~hm);
+            for (x = x0, i = 0; x < end; i++) {
+                u32 b = base[i], k = x & wm, n = bwid - k;
+                if (n > end - x) n = end - x;
+                x += n;
+                for (; n; n--) *out++ = b + pl[k++];
+            }
         }
     }
     return 1;
@@ -932,6 +1025,52 @@ static int cp_fast(u32 spsm, u32 sbp, u32 sbw, u32 sx, u32 sy, u32 dpsm, u32 dbp
     u32 n = w * h, i, b, nb = 0, ok = 1;
     if (!fast_on || !w || !h || n > CP_MAX) return 0;
     if (!addr_rect(spsm, sbp, sbw, sx, sy, w, h, cp_sa) || !addr_rect(dpsm, dbp, dbw, dx, dy, w, h, cp_da)) return 0;
+    if (kh1_gsmem_runs && !flat_raw) { /* (the same, a run of pixels in one block at a time) */
+        const u32 *sa = cp_sa, *da = cp_da, ss = blk_sh(spsm), ds = blk_sh(dpsm);
+        u32 was = ~0u;
+        Run r;
+        for (i = 0; i < n; i++) {
+            b = sa[i] >> ss & 16383;
+            if (b == was) continue;
+            was = b;
+            if (!cp_in[b]) {
+                cp_in[b] = 1;
+                cp_list[nb++] = (u16)b;
+            }
+        }
+        for (i = 0, was = ~0u; i < n; i++) {
+            b = da[i] >> ds & 16383;
+            if (b == was) continue;
+            was = b;
+            if (cp_in[b]) { ok = 0; break; }
+        }
+        for (i = 0; i < nb; i++) cp_in[cp_list[i]] = 0;
+        if (!ok) return 0;
+        if (lz_n) {
+            sb_why = SBW_PIXEL;
+            for (i = 0; i < nb; i++) lz_block(cp_list[i]);
+            sb_why = SBW_COPY;
+            for (i = 0, was = ~0u; i < n; i++) {
+                b = da[i] >> ds & 16383;
+                if (b == was) continue;
+                was = b;
+                if (BK(b).of || BK(b).lz) lz_block(b);
+            }
+        }
+        kh1_gsmem_run_n[1]++;
+        run_begin(&r, dpsm);
+#define CP_RUNS(read, psm_)                                                                                              \
+        for (i = 0; i < n; i++) {                                                                                        \
+            b = da[i] >> ds & 16383;                                                                                     \
+            if (b != r.b) run_in(&r, b);                                                                                 \
+            run_put(&r, psm_, da[i], read);                                                                              \
+        }
+        if (spsm == dpsm && spsm == KH1_PSMCT32) { CP_RUNS(ld32(sa[i]), KH1_PSMCT32) }
+        else if (spsm == dpsm && spsm == KH1_PSMT8) { CP_RUNS(vm[sa[i]], KH1_PSMT8) }
+        else { CP_RUNS(read_at(spsm, sa[i]), dpsm) }
+#undef CP_RUNS
+        return 1;
+    }
     for (i = 0; i < n; i++) {
         b = blk_of(spsm, cp_sa[i]);
         if (!cp_in[b]) {
@@ -976,11 +1115,15 @@ u32 kh1_gsmem_cp_blk;
 static u32 blk_of(u32 psm, u32 a);
 static int cp_blocks(u32 psm, u32 sbp, u32 sbw, u32 sx, u32 sy, u32 dbp, u32 dbw, u32 dx, u32 dy, u32 w, u32 h) {
     static u16 sl[CPB_MAX], dl[CPB_MAX];
-    u32 bwid = blk_w(psm), bhgt = blk_h(psm), nb = 0, i, x, y, ok = 1, moved = 0;
+    u32 bwid = blk_w(psm), bhgt = blk_h(psm), nb = 0, i, x, y, ok = 1, moved = 0, bits = ~0u;
     if (!fast_on || flat_raw || !w || !h) return 0;
     switch (psm) {
     case KH1_PSMCT32: case KH1_PSMZ32: case KH1_PSMCT16: case KH1_PSMCT16S: case KH1_PSMZ16: case KH1_PSMZ16S:
     case KH1_PSMT8: case KH1_PSMT4: break;
+    case KH1_PSMCT24: case KH1_PSMZ24: case KH1_PSMT8H: case KH1_PSMT4HL: case KH1_PSMT4HH: /* 2027-01-01: some bits of each word (a 64 x 256 T8H: 7 ms by its pixels) */
+        if (!kh1_gsmem_runs) return 0;
+        bits = psm_bits(psm);
+        break;
     default: return 0;
     }
     if ((sx | dx | w) & (bwid - 1) || (sy | dy | h) & (bhgt - 1)) return 0;
@@ -1009,6 +1152,26 @@ static int cp_blocks(u32 psm, u32 sbp, u32 sbw, u32 sx, u32 sy, u32 dbp, u32 dbw
     }
     for (i = 0; i < nb; i++) {
         u32 sb = sl[i], db = dl[i], pg = db >> 5 & 511;
+        if (bits != ~0u) { /* (the words' other bits stay; no hash is known of what comes of it) */
+            u32 a = sb * 64, d = db * 64, changed = 0;
+            for (x = 0; x < 64; x++) {
+                const u32 o = ld32(d + x), v = (ld32(a + x) ^ o) & bits;
+                if (v) {
+                    vm_w(d + x, o ^ v);
+                    changed = 1;
+                }
+            }
+            if (changed) {
+                PW_SET(page_seq, pg, seq);
+                STORED(db);
+            } else {
+                TOUCHED(pg);
+                if (!(page_drawn[pg] & bits)) continue;
+            }
+            PW_AND(page_drawn, pg, ~bits);
+            moved = 1;
+            continue;
+        }
         if (memcmp(vm + db * 256, vm + sb * 256, 256)) {
             memcpy(vm + db * 256, vm + sb * 256, 256);
             PW_SET(page_seq, pg, seq);
@@ -2783,7 +2946,27 @@ static int und_take(u32 k, const u8 *src) {
             }
         }
     seq++; /* (the upload's one piece) */
-    for (i = 0; i < n; i++)
+    for (i = 0; i < n && kh1_gsmem_runs && trx.bytes != 3; i++) { /* 2027-01-01: a block at a time, its marks once, and none when it holds the pixels */
+        const u32 *at = trx.at + put[i][1], psm = trx.psm;
+        u32 v;
+        Run r;
+        run_begin(&r, psm);
+#define UND_RUNS(there, here)                                                                                            \
+        for (y = 0, j = put[i][1]; y < bh; y++, at += trx.w, j += trx.w)                                                 \
+            for (x = 0; x < bw; x++) {                                                                                   \
+                v = here;                                                                                                \
+                if ((there) == v) continue;                                                                              \
+                if (r.b == RUN_NONE) run_in(&r, put[i][0]);                                                              \
+                run_put(&r, psm, at[x], v);                                                                              \
+            }
+        if (psm == KH1_PSMT8) { UND_RUNS(vm[at[x]], src[j + x]) }
+        else if (psm == KH1_PSMCT32 && !((unsigned long)src & 3)) { UND_RUNS(ld32(at[x]), ((const u32 *)(const void *)src)[j + x]) }
+        else if (psm == KH1_PSMT8H) { UND_RUNS(ld32(at[x]) >> 24, src[j + x]) }
+        else { UND_RUNS(read_at(psm, at[x]), und_px(src, j + x)) }
+#undef UND_RUNS
+        kh1_gsmem_run_n[3]++;
+    }
+    for (; i < n; i++)
         for (y = 0; y < bh; y++)
             for (x = 0; x < bw; x++) {
                 j = put[i][1] + y * trx.w + x;
@@ -4659,6 +4842,7 @@ static int tex_ok(u32 lo, u32 hi) {
     return !indexed(psm) || !(hi >> 23 & 1 || !clut_psm(cpsm) || (bits8(psm) && csa));
 }
 
+#define RT_MAX 4096u /* (64 x 64) */
 int kh1_gsmem_read_tex(u32 lo, u32 hi, u32 texa_lo, u32 texa_hi, u32 *out) {
     u32 tbp = lo & 0x3FFF, tbw = lo >> 14 & 63, psm = lo >> 20 & 63, tw = lo >> 26 & 15;
     u32 th = (lo >> 30 | hi << 2) & 15, cpsm = cpsm_of(hi), csa = hi >> 24 & 31, w, h, x, y;
@@ -4673,6 +4857,24 @@ int kh1_gsmem_read_tex(u32 lo, u32 hi, u32 texa_lo, u32 texa_hi, u32 *out) {
     if (lz_n) { /* stage 4 part 2: the texture's own waiting blocks (its texels are read from its rectangle alone) */
         if (SNAPSRC_ON) lz_rect(psm, tbp, tbw, 0, 0, w, h);
         else lz_all();
+    }
+    if (kh1_gsmem_runs && fast_on && w * h <= RT_MAX) { /* 2027-01-01: the addresses by block (a small palette's or sprite's texture) */
+        static u32 at[RT_MAX];
+        if (addr_rect(psm, tbp, tbw, 0, 0, w, h, at)) {
+            u32 n = w * h, sh = blk_sh(psm), b, was = ~0u;
+            sb_why = SBW_PIXEL; /* (kh1_gsmem_read_pixel's) */
+            if (lz_n)
+                for (x = 0; x < n; x++) {
+                    b = at[x] >> sh & 16383;
+                    if (b == was) continue;
+                    was = b;
+                    if (BK(b).of || BK(b).lz) lz_block(b);
+                }
+            kh1_gsmem_run_n[2]++;
+            if (psm == KH1_PSMCT32) for (x = 0; x < n; x++) out[x] = ld32(at[x]);
+            else for (x = 0; x < n; x++) out[x] = value_rgba(psm, read_at(psm, at[x]), cpsm, csa, texa_lo, texa_hi);
+            return 0;
+        }
     }
     for (y = 0; y < h; y++)
         for (x = 0; x < w; x++) out[y * w + x] = texel_rgba(psm, tbp, tbw, cpsm, csa, x, y, texa_lo, texa_hi);
@@ -6697,6 +6899,131 @@ int kh1_gsmem_sprite(const KH1GsSprite *s) {
     if (lz_n && !spr_lz_on()) lz_all(); /* 2026-11-07: the sprite reads and stores bytes (stage 4 part 2: spr_lz) */
     return sprite_in(s);
 }
+/* spr_runs' pixels: wide by high from the tables' start on */
+__attribute__((hot)) static void spr_px(Run *r, const KH1GsSprite *s, const u32 *tex, u32 w, s32 px0, s32 wide, s32 py0, s32 high) {
+    u32 decal = (s->tex0_hi >> 3 & 3) != 0, tcc = s->tex0_hi >> 2 & 1, a3 = s->rgba >> 24, m = s->frame_hi, b, t, d, v, as, na;
+    int mix = s->prim >> 6 & 1;
+    s32 k, c, i, k0, k1, c0, c1;
+    for (k0 = 0; k0 < high; k0 = k1) /* (a block, 8 by 8, at a time: its marks are left once; the texels were all read before) */
+    for (c0 = 0, k1 = k0 + 8 - ((py0 + k0) & 7), k1 = k1 < high ? k1 : high; c0 < wide; c0 = c1)
+    for (k = k0, c1 = c0 + 8 - ((px0 + c0) & 7), c1 = c1 < wide ? c1 : wide; k < k1; k++) {
+        const u32 *row = tex + sp_ty[k] * w, ry = sp_ry[k];
+        for (c = c0; c < c1; c++) {
+            u32 a = sp_cx[c] + ry;
+            b = a >> 6;
+            if (b != r->b) run_in(r, b);
+            t = row[sp_tx[c]];
+            d = ld32(a);
+            as = !tcc ? a3 : decal ? t >> 24 : (u32)clamp255((s32)((t >> 24) * a3 >> 7));
+            if (!mix) v = t & 0xFFFFFF;
+            else if (as <= 128) {
+                na = 128 - as;
+                v = (((t & 0xFF00FF) * as + (d & 0xFF00FF) * na) >> 7 & 0xFF00FF) |
+                    (((t >> 8 & 0xFF) * as + (d >> 8 & 0xFF) * na) >> 7 << 8);
+            } else
+                for (v = 0, i = 0; i < 24; i += 8) {
+                    s32 x = (s32)(t >> i & 0xFF), y = (s32)(d >> i & 0xFF), z = (x - y) * (s32)as;
+                    v |= (u32)clamp255((z >= 0 ? z >> 7 : -((-z + 127) >> 7)) + y) << i;
+                }
+            v |= as << 24;
+            v = (d & m) | (v & ~m);
+            if (v == d) continue;
+            vm_w(a, v);
+            if (!r->changed) run_new(r);
+        }
+    }
+}
+#ifdef KH1_N3DS
+#include "platform/fade.h"
+KH1Fade kh1_fades[KH1_FADES];
+KH1FadePal kh1_fade_pals[KH1_FADE_PALS];
+volatile unsigned kh1_fade_n;
+static u32 fade_at = ~0u, fade_a[256]; /* the palette last drawn whole, as it was stored, and where */
+/* palette c's place in the list; a new one takes the next (64: twice what the game mixes at once) */
+static u32 fade_pal(const u32 *c) {
+    static u32 turn;
+    u32 h = kh1_pal_hash((const unsigned *)c), i;
+    for (i = 0; i < KH1_FADE_PALS; i++)
+        if (kh1_fade_pals[i].hash == h) {
+            kh1_fade_pals[i].seen++;
+            return i;
+        }
+    i = turn++ % KH1_FADE_PALS;
+    kh1_fade_pals[i].hash = 0;
+    __sync_synchronize();
+    memcpy(kh1_fade_pals[i].col, c, 1024);
+    kh1_fade_pals[i].seen = 1;
+    __sync_synchronize();
+    kh1_fade_pals[i].hash = h;
+    return i;
+}
+/* the sprite just drawn: 16 x 16 texels one to one onto the 16 x 16 pixels from address at on, now b with the alpha by mixed over what was there (d, still
+ * the palette drawn whole before: else nothing is noted), or that one itself (by < 0).  o: what is there now */
+static void fade_note(u32 at, const u32 *t, const u32 *d, const u32 *o, int by) {
+    static u32 a[256], b[256], c[256];
+    u32 e, i, j, h;
+    if (by < 0) {
+        fade_at = at;
+        memcpy(fade_a, o, sizeof fade_a);
+        return;
+    }
+    if (at != fade_at || by > 128) return;
+    fade_at = ~0u;
+    for (i = 0; i < 256; i++) if ((d[i] ^ fade_a[i]) & 0xFFFFFF) return;
+    for (e = 0; e < 256; e++) { /* (the order a 256-colour palette is read in, clut_put8) */
+        i = (e & 0xE7) | (e & 8) << 1 | (e & 0x10) >> 1;
+        c[e] = o[i];
+        a[e] = (d[i] & 0xFFFFFF) | (o[i] & 0xFF000000u);
+        b[e] = (t[i] & 0xFFFFFF) | (o[i] & 0xFF000000u);
+    }
+    i = fade_pal(a);
+    j = fade_pal(b);
+    h = kh1_pal_hash((const unsigned *)c);
+    e = h % KH1_FADES;
+    kh1_fades[e].hash = 0;
+    __sync_synchronize();
+    kh1_fades[e].a = (u16)i;
+    kh1_fades[e].b = (u16)j;
+    kh1_fades[e].by = (u32)by;
+    __sync_synchronize();
+    kh1_fades[e].hash = h;
+    kh1_fade_n++;
+}
+#endif
+/* 2027-01-01: the pixels of a sprite onto a CT32 frame that is no more than its texels, or those mixed by their alpha with what is there
+ * (ALPHA 0x44: (Cs - Cd) x As >> 7, + Cd): no fog, no Z, no DATE, no alpha test, the colours as they are.  sprite_in's sums; with As at most 128
+ * nothing can leave 0 to 255 and two colours are mixed at once.  0: another kind, nothing done */
+static int spr_runs(const KH1GsSprite *s, const u32 *tex, u32 w, s32 px0, s32 px1, s32 py0, s32 py1) {
+    u32 decal = (s->tex0_hi >> 3 & 3) != 0, tcc = s->tex0_hi >> 2 & 1, a3 = s->rgba >> 24, m = s->frame_hi;
+    int mix = s->prim >> 6 & 1;
+    s32 c, i;
+    Run r;
+    if (!kh1_gsmem_runs || flat_raw || (s->frame_lo >> 24 & 63) != KH1_PSMCT32 || s->prim >> 5 & 1) return 0;
+    if (s->test_lo >> 14 & 1 || (s->test_lo & 1 && (s->test_lo >> 1 & 7) != 1) || (s->test_lo >> 16 & 1 && s->tests & 2)) return 0;
+    if ((!decal && (s->rgba & 0xFFFFFF) != 0x808080) || (mix && (s->alpha_lo & 0xFF) != 0x44)) return 0;
+    kh1_gsmem_run_n[0]++;
+    run_begin(&r, KH1_PSMCT32);
+#ifdef KH1_N3DS
+    { /* a palette drawn whole, or one mixed over it: told to the chip's side */
+        static u32 was[256], now[256];
+        int whole = w == 16 && px1 - px0 == 16 && py1 - py0 == 16 && !(px0 & 15) && !(py0 & 15) && !(m & 0xFFFFFF), by = (int)a3;
+        for (c = 0; c < 16 && whole; c++) whole = sp_tx[c] == (u32)c && sp_ty[c] == (u32)c;
+        if (whole && mix && tcc) { /* (the second palette's own alphas: one for all of them, 0x80 as the game has it) */
+            for (i = 1; i < 256 && whole; i++) whole = !((tex[i] ^ tex[0]) >> 24);
+            by = decal ? (int)(tex[0] >> 24) : clamp255((s32)((tex[0] >> 24) * a3 >> 7));
+        }
+        if (whole) {
+            if (mix) for (i = 0; i < 256; i++) was[i] = ld32(sp_cx[i & 15] + sp_ry[i >> 4]);
+            spr_px(&r, s, tex, w, px0, px1 - px0, py0, py1 - py0);
+            for (i = 0; i < 256; i++) now[i] = ld32(sp_cx[i & 15] + sp_ry[i >> 4]);
+            fade_note(sp_cx[0] + sp_ry[0], tex, was, now, mix ? by : -1);
+            return 1;
+        }
+    }
+#endif
+    spr_px(&r, s, tex, w, px0, px1 - px0, py0, py1 - py0);
+    return 1;
+}
 static int sprite_in(const KH1GsSprite *s) {
     static u32 tex[64 * 64];
     u32 p = s->prim, fpsm = s->frame_lo >> 24 & 63, fbp = (s->frame_lo & 0x1FF) * 32, fbw = s->frame_lo >> 16 & 63;
@@ -6763,6 +7090,23 @@ static int sprite_in(const KH1GsSprite *s) {
         fsplit = addr_split(SPLIT_FRAME, fpsm, fbp, fbw, px0, px1, py0, py1, sp_cx, sp_ry);
         for (c = px0; c < px1; c++) sp_tx[c - px0] = texel((u32)umax0(lerp_floor(u0, c * 16 - x0, u1 - u0, x1 - x0)) >> 4, w, wms);
         for (k = py0; k < py1; k++) sp_ty[k - py0] = texel((u32)lerp_floor(v0, k * 16 - y0, v1 - v0, y1 - y0) >> 4, h, wmt);
+    }
+#ifdef KH1_N3DS
+    { /* (each kind of sprite the model paints told of once) */
+        static u32 had[32], nhad;
+        u32 kind = (p & 0x7FF) ^ fpsm << 11 ^ (s->tex0_lo >> 20 & 63) << 17 ^ (u32)(px1 - px0) << 23 ^ (u32)(py1 - py0) * 0x9E3779B1u ^ s->alpha_lo * 0x01000193u ^ s->frame_hi * 31u ^ (tfx << 2 | tcc) << 9, q;
+        for (q = 0; q < nhad && had[q] != kind; q++) ;
+        if (q == nhad && nhad < 32) {
+            had[nhad++] = kind;
+            printf("kh1-gsmem: a sprite painted: prim %03x, %d x %d at %d,%d of frame %x/%u %02x mask %08x, texture %x/%u %02x %u x %u from %u,%u tfx %u tcc %u, colour %08x, alpha %02x %x, test %05x tests %x, xy %08x %08x uv %08x %08x\n",
+                   p, px1 - px0, py1 - py0, px0, py0, fbp, fbw, fpsm, fbmsk, s->tex0_lo & 0x3FFF, s->tex0_lo >> 14 & 63, s->tex0_lo >> 20 & 63, w, h, sp_tx[0], sp_ty[0], tfx, tcc, s->rgba, s->alpha_lo, s->alpha_hi, s->test_lo, s->tests, s->xy[0], s->xy[1], s->uv[0], s->uv[1]);
+        }
+    }
+#endif
+    if (fsplit && spr_runs(s, tex, w, px0, px1, py0, py1)) {
+        st.sprites++;
+        st.sprite_pixels += (u32)((px1 - px0) * (py1 - py0));
+        return 1;
     }
     for (k = py0; k < py1; k++)
         for (c = px0; c < px1; c++) {
@@ -6891,7 +7235,7 @@ int kh1_gsmem_tex0_again(u32 lo, u32 hi) {
 }
 /* and what n records of such sprites leave: sprites in all, of them in the last record (the others' counts of a send are gone,
  * kh1_gsmem_clear_log); clut: the loads counted */
-void kh1_gsmem_np_ran(u32 all, u32 in_last, int clut) {
+void kh1_gsmem_np_ran(u32 all, u32 in_last, int clut, u32 per) { /* (per: draws a sprite, 2 for one of four corners) */
     if (clut) {
         st.clut_loads += all;
         clut_seq += all;
@@ -6899,10 +7243,17 @@ void kh1_gsmem_np_ran(u32 all, u32 in_last, int clut) {
         kh1_gsmem_rep1_n += rep_first;
         rep_first = 0;
     }
-    kh1_gsmem_draw_count(all - in_last);
+    kh1_gsmem_draw_count((all - in_last) * per);
     kh1_gsmem_clear_log();
-    kh1_gsmem_draw_count(in_last);
-    sb_why = SBW_SPRITE;
+    kh1_gsmem_draw_count(in_last * per);
+    sb_why = per == 2 ? SBW_DRAW : SBW_SPRITE;
+}
+/* whether the model itself paints what is drawn into that frame (kh1_gsmem_flat_sprite, a strip that is a rectangle) */
+int kh1_gsmem_paints(u32 frame_lo) {
+    KH1GsSprite s;
+    memset(&s, 0, sizeof s);
+    s.frame_lo = frame_lo;
+    return !not_painted(&s);
 }
 /* (KH1_N3DS_NPRUN=2) step 0 keeps the counts as they are; 1 keeps what kh1_gsmem_np_ran made of them and puts the first back;
  * 2 the record run the whole way since: 1 when it left something else than kept, or moved what its answers read */

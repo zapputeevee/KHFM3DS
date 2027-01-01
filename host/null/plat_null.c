@@ -794,6 +794,18 @@ static void null_gs_send(const char *what, int send) {
         null_node_after = 0;
     }
 }
+#ifdef KH1_N3DS
+/* 2027-01-01: what a start of channel 2 does besides the chain itself (PlatDmaPutGifChcr), for who hands his packet over without one (host/port/vu0r_native.c,
+ * a spark).  after 0: whether it may be so now: no draw list waits to be replayed first; after 1: the packet is taken, the rest as after every send */
+int kh1_dma_gif_quick(int after, u32 sender) {
+    const int plain = null_node_list < 0 && !null_dmac_running;
+    if (!after) return kh1_host_trace == 2 && !(plain && D_00559DB4);
+    kh1_dma_sender = sender;
+    if (plain) null_node_after = 0;
+    null_dmac_done(2);
+    return 1;
+}
+#endif
 /* func_0015ef60's frame-end wait (session 84): the list still pending there (KH1_HOST_DMAC=defer:
  * nothing replayed it since the hand-over) is replayed now.  A list that stays pending with no
  * handler due would spin for ever: say so and stop. */

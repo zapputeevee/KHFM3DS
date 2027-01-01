@@ -30,7 +30,7 @@ else:
     # (partial: what the recorded scenes never ran is compiled for speed as before, not for size)
     extra = ["-fprofile-partial-training", "-fprofile-correction", "-Wno-missing-profile", "-Wno-coverage-mismatch", "-fno-tree-vectorize"]
     # WHERE=1: room at every function's start for its mark (where.py), for a profile of the real console
-    if os.environ.get("WHERE"): extra.append("-fpatchable-function-entry=3")
+    if os.environ.get("WHERE"): extra += ["-fpatchable-function-entry=3", "-DKH1_N3DS_MARKED"]
 
 
 # files with a function host/ovr replaces: their objects were altered after the compile (tools/vita/build.py, kh1c_), and more inlining
@@ -86,6 +86,7 @@ for a in saved["link"]:
     p = os.path.normpath(os.path.join(ROOT, a)) if a.endswith(".o") else a
     link.append(swap.get(p, a))
 if not any("--wrap=abort" in a for a in link): link.append("-Wl,--wrap=abort") # (a link line kept from before build 39)
+if not any("__system_allocateHeaps" in a for a in link): link.append("-Wl,--wrap=__system_allocateHeaps") # (the memory split at the start: main.c)
 if not any("--wrap=linearAlloc" in a for a in link): link.append("-Wl," + ",".join("--wrap=" + n for n in "linearAlloc linearMemAlign linearFree linearSpaceFree linearGetSize vramAlloc vramAllocAt vramFree vramSpaceFree".split())) # (one at a time at the chip's memory: main.c)
 # the often used functions side by side: the chip's small caches hold more of them
 ld = open(os.path.join(os.environ.get("DEVKITPRO", "/opt/devkitpro"), "devkitARM", "arm-none-eabi", "lib", "3dsx.ld")).read()

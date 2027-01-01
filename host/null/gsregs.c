@@ -1538,7 +1538,9 @@ u32 kh1_gs_np_draw(const u32 *p, u32 n) {
  * before the next record's sprites again, so every sprite is drawn in t's state and every record ends as t ended (kh1_gs_gen
  * then need not move).  The qwords taken, *last the last record, *recs how many; 0: the next one goes the whole way */
 int kh1_gsmem_tex0_again(u32 lo, u32 hi);
-void kh1_gsmem_np_ran(u32 all, u32 in_last, int clut);
+void kh1_gsmem_np_ran(u32 all, u32 in_last, int clut, u32 per);
+int kh1_gsmem_paints(u32 frame_lo);
+u32 kh1_pipes_nq_run(const u32 *t, const u32 *d, u32 n, int clut, const u32 **last, u32 *cnt, u32 *recs);
 u32 kh1_pipes_np_run(const u32 *t, const u32 *d, u32 n, int clut, const u32 **last, u32 *cnt, u32 *recs);
 u32 kh1_gs_np_no[8];
 extern int kh1_pipes_np_dry;
@@ -1547,7 +1549,7 @@ int kh1_gsmem_np_ck(int step);
 static u32 np_ck_bad;
 /* t's writes are ones that are only kept, its sprites of one TEX0 and ALPHA */
 static int np_plain(const u32 *t) {
-    const u32 npre = t[11] & 0xFF, npost = t[11] >> 8 & 0xFF, *e = t + 12, *s = e + npre * 4, *z = s + t[10] * 20;
+    const u32 npre = t[11] & 0xFF, npost = t[11] >> 8 & 0xFF, size = (t[9] & 0x7FFF) == KH1_NP_QUADS ? 36 : 20, *e = t + 12, *s = e + npre * 4, *z = s + t[10] * size;
     u32 i, j;
     for (i = 0; i < npre; i++)
         if (e[i * 4 + 3] != KH1_NPS_NONE && (e[i * 4 + 3] != KH1_NPS_REG || !spr_ad_ok(e[i * 4 + 2] & 0xFF))) return 0;
@@ -1559,7 +1561,7 @@ static int np_plain(const u32 *t) {
     }
     for (i = 1; i < t[10]; i++)
         for (j = 0; j < 4; j++)
-            if (s[i * 20 + j] != s[j]) return 0;
+            if (s[i * size + j] != s[j]) return 0;
     return spr_ad_ok(t[11] >> 16 & 0xFF);
 }
 /* the last record's leavings: its last sprite's vertices (spr_vert's) and registers, the draw record's counts */
@@ -1587,25 +1589,72 @@ static void np_ran(const u32 *r, u32 all, u32 recs) {
     kh1_np_drawn += recs;
     kh1_np_drawn_prims += all;
 }
+/* 2027-01-01: the same for a record of strips of four corners (np_strip's, for each of them: three in the queue at its end, the first strip's four kept) */
+static void nq_ran(const u32 *r, u32 all, u32 recs) {
+    const u32 npre = r[11] & 0xFF, npost = r[11] >> 8 & 0xFF, cnt = r[10], *e = r + 12 + npre * 4, *z = e + cnt * 36, *l = z - 8;
+    KH1GsDraw *k = &draws[0];
+    const KH1GsContext *c = &k->ctx;
+    const s32 ofx = (s32)(c->xyoffset.lo & 0xFFFF), ofy = (s32)(c->xyoffset.hi & 0xFFFF);
+    s32 x0 = 0xFFFF, x1 = 0, y0 = 0xFFFF, y1 = 0;
+    u32 i, j;
+    for (i = 0; i < cnt; i++)
+        for (j = 0; j < 4; j++) {
+            const u32 *q = e + i * 36 + 4 + j * 8;
+            const s32 x = (s32)((q[4] + (u32)gs_xshift) & 0xFFFF), y = (s32)(q[5] & 0xFFFF);
+            KH1GsVert v;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+            if (i && i + 1 < cnt) continue;
+            v.xy = (u32)x | (u32)y << 16;
+            v.z = q[6] >> 4 & 0xFFFFFF;
+            v.f = q[7] >> 4 & 0xFF;
+            v.uv = gs.uv.lo;
+            v.rgba = q[3];
+            v.s = q[0];
+            v.t = q[1];
+            v.q = q[2];
+            if (!i) sv[j] = v;
+            if (i + 1 == cnt && j) vq[j - 1] = v;
+        }
+    nsv = 4;
+    gs.nvert = 3;
+    k->kicks = cnt * 4;
+    k->draws = cnt * 2;
+    k->x0 = x0 - ofx, k->x1 = x1 - ofx, k->y0 = y0 - ofy, k->y1 = y1 - ofy;
+    gs_q = l[2];
+    gs.st.lo = l[0];
+    gs.st.hi = l[1];
+    gs.rgbaq.lo = l[3];
+    gs.rgbaq.hi = l[2];
+    for (i = 0; i < npost; i++) if (z[i * 4 + 3] == KH1_NPS_TAG) gs_q = 0x3F800000;
+    kh1_np_fast += all;
+    kh1_np_drawn += recs;
+    kh1_np_drawn_prims += all;
+}
 u32 kh1_gs_np_run(const u32 *t, const u32 *d, u32 n, const u32 **last, u32 *recs) {
     const u32 prim = t[9] >> 16 & 0x7FF, *s = t + 12 + (t[11] & 0xFF) * 4;
     const KH1GsContext *c = &draws[0].ctx;
     u32 q, cnt;
     int clut;
+    const int quad = (t[9] & 0xFFFF) == (KH1_NP_QUADS | 1u << 15);
     /* (a SPRITE of context 1 with TME and no FST: refused by both sprite models on its PRIM, gs_sprite) */
-    if ((t[9] & 0xFFFF) != (KH1_NP_SPRITES | 1u << 15) || (prim & 0x317) != 0x16 || ndraws != 1 || draws[0].prim != prim || gs.prim.lo != prim ||
+    if ((!quad && (t[9] & 0xFFFF) != (KH1_NP_SPRITES | 1u << 15)) || (prim & 0x317) != (quad ? 0x14u : 0x16u) || ndraws != 1 || draws[0].prim != prim || gs.prim.lo != prim ||
         !(gs.prmodecont.lo & 1) || ck || kh1_gs_sprfast != 1 || kh1_gs_regprov || (gs_sw && gs_swhat & (KH1_FS_X | KH1_FS_XS))) { kh1_gs_np_no[0]++; return 0; }
+    if (quad && (!kh1_gs_strip1_hook || !kh1_gs_strip_hook || kh1_gs_strip1_chk || cur || relook || kh1_gsmem_paints(c->frame.lo))) { kh1_gs_np_no[4]++; return 0; }
     if (!np_plain(t)) { kh1_gs_np_no[1]++; return 0; }
     if (!(clut = kh1_gsmem_tex0_again(s[0], s[1]))) { kh1_gs_np_no[2]++; return 0; }
     if (!kh1_gsmem_draw_memo(c->frame.lo, c->frame.hi, c->zbuf.lo, c->zbuf.hi, c->scissor.lo, c->scissor.hi, c->test.lo)) { kh1_gs_np_no[3]++; return 0; }
-    if (!(q = kh1_pipes_np_run(t, d, n, clut == 2, last, &cnt, recs))) return 0;
+    if (!(q = quad ? kh1_pipes_nq_run(t, d, n, clut == 2, last, &cnt, recs) : kh1_pipes_np_run(t, d, n, clut == 2, last, &cnt, recs))) return 0;
     if (kh1_pipes_np_dry) { /* (the check: what they would leave is kept, and all is put back) */
         kh1_pipes_np_ck(0, 0, 0);
         ck_save(&ck_st[0]);
         kh1_gsmem_np_ck(0);
     }
-    np_ran(*last, cnt, *recs);
-    kh1_gsmem_np_ran(cnt, (*last)[10], clut == 2);
+    if (quad) nq_ran(*last, cnt, *recs);
+    else np_ran(*last, cnt, *recs);
+    kh1_gsmem_np_ran(cnt, (*last)[10], clut == 2, quad ? 2 : 1);
     if (kh1_pipes_np_dry) {
         ck_save(&ck_st[1]);
         ck_load(&ck_st[0]);

@@ -68,6 +68,8 @@ static void vu0_cossin(f32 a, f32 *c, f32 *s) {
 #endif
 }
 
+void kh1_vu0_cossin(f32 a, f32 *c, f32 *s) { vu0_cossin(a, c, s); } /* (sceVu0RotMatrixZ's, for who works the turn out himself: src/ppp/ryjmb.nostrict_nofill.c) */
+
 /* 0.0.33 (docs/native-plan.md stage 9): the matrix products four lanes at once on NEON.  Each lane is still
  * ((m[0] x + m[1] y) + m[2] z) + m[3] w, a multiply rounded then an add rounded (NEON's VMLA is not fused, as
  * -ffp-contract=off keeps the scalar form's), so the same bits but for denormals (NEON flushes them).  The 0.0.32

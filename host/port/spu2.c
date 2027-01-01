@@ -42,6 +42,7 @@ void *memmove(void *, const void *, unsigned int);
 #define KH1_ARM6 1
 static __inline__ __attribute__((always_inline)) s32 a6_smuad(u32 a, u32 b) { s32 r; __asm__("smuad %0, %1, %2" : "=r"(r) : "r"(a), "r"(b)); return r; }
 static __inline__ __attribute__((always_inline)) s32 a6_smlad(u32 a, u32 b, s32 c) { s32 r; __asm__("smlad %0, %1, %2, %3" : "=r"(r) : "r"(a), "r"(b), "r"(c)); return r; }
+static __inline__ __attribute__((always_inline)) s32 a6_smlawb(s32 a, s32 b, s32 c) { s32 r; __asm__("smlawb %0, %1, %2, %3" : "=r"(r) : "r"(a), "r"(b), "r"(c)); return r; } /* c + (a x b's low half >> 16) */
 static __inline__ __attribute__((always_inline)) s32 a6_sat(s32 a) { s32 r; __asm__("ssat %0, #16, %1" : "=r"(r) : "r"(a)); return r; }
 static __inline__ __attribute__((always_inline)) s32 a6_sat15(s32 a) { s32 r; __asm__("ssat %0, #16, %1, asr #15" : "=r"(r) : "r"(a)); return r; }
 static __inline__ __attribute__((always_inline)) s32 a6_mul(s32 a, s32 b) { s32 r; __asm__("smulbb %0, %1, %2" : "=r"(r) : "r"(a), "r"(b)); return r; } /* both within 16 bits */
@@ -119,8 +120,9 @@ static u32 ngs_mt;     /* sndngs: the frames the model has mixed */
  * pitch counter, the blocks' flags, ENDX, the ADPCM history), so its state and every output sample are the same.
  * Bit 8 sums a voice routed to at most one sum a side (dry only or wet only) into those two alone, not four with two
  * into a sink.  511 by default (bits 7 and 8 are not NEON: they live here so the sndneonab / sndneonb A/B and
- * snd_test's settings take them; 127 is the mix before them). */
-int kh1_spu2_neon = 511;
+ * snd_test's settings take them; 127 is the mix before them).
+ * 2027-01-01: bit 9, on an ARMv6: the interpolation and the sums in one pass (voice_one).  1023 by default, 511 is the mix before it. */
+int kh1_spu2_neon = 1023;
 /* how often each form ran (tests/host/snd_test.c prints them, so a setting's comparison says what it covered):
  * 0 the reverb in the C, 1 reverb_run4, 2 reverb_run4b, 3 decode_block, 4 decode_block_split, 5 wave_pass, 6 wave_pass_lin,
  * 7 the silent voice-stretches bit 7 skipped */
@@ -753,8 +755,9 @@ static int wave_pass(Voice *__restrict__ v, int c, int n, int cnt, const s16 *__
  *      and its weights interp_w[(that & 0xFFF) >> 4].  On the Vita four samples at a time in NEON: the products and
  *      their sum in 32 bits wrap as the C's do, and the clamp is the saturating narrow. */
 #define LIN_MAX (4 + ((0xFFF + 0x3FFF * MIX_MAX) >> 12) + 8)
+static s16 wp_lin[LIN_MAX] __attribute__((aligned(16)));
 static int wave_pass_lin(Voice *__restrict__ v, int c, int n, int cnt, const s16 *__restrict__ nz, s32 *__restrict__ raw) {
-    static s16 lin[LIN_MAX] __attribute__((aligned(16)));
+#define lin wp_lin /* (voice_one reads it too) */
     u32 counter = v->counter, step = v->pitch > 0x3FFF ? 0x3FFF : v->pitch;
     u32 need = (counter + step * (u32)cnt) >> 12, j, took;
     int idx = v->idx, i, off = 0;
@@ -837,6 +840,7 @@ static int wave_pass_lin(Voice *__restrict__ v, int c, int n, int cnt, const s16
     v->s[3] = lin[took + 3];
     v->idx = idx;
     return cnt;
+#undef lin
 }
 
 #ifdef KH1_ARM6
@@ -853,6 +857,35 @@ static void sums_join(s32 (*__restrict__ dry)[MIX_MAX], s32 (*__restrict__ wet)[
             wet[s][i] += x;
         }
     mix_both_on = 0;
+}
+/* 2027-01-01 (sndneon= bit 9): the interpolation over wp_lin and the sums in one pass, for a voice without noise and sweeps: wave_pass_lin's and voice_sums's numbers, a
+ * sample's own two stores and loads on the way left out, each product and its addition one instruction ((v x 2) x s >> 16 is v x s >> 15: no bit lost, both round down) */
+static void voice_one(u32 at, u32 step, const s32 *__restrict__ ea, int cnt, s32 vl, s32 vr, s32 *__restrict__ a0, s32 *__restrict__ a1) {
+    const s32 *const end = ea + cnt;
+    vl *= 2;
+    vr *= 2;
+    if (step == 0x1000 && !(at & 0xFF0)) { /* at the recorded rate: the samples themselves */
+        const s16 *s = wp_lin + (at >> 12) + 1;
+        while (ea != end) {
+            const s32 x = a6_mul(*s++, *ea++) >> 15;
+            *a0 = a6_smlawb(vl, x, *a0); a0++;
+            *a1 = a6_smlawb(vr, x, *a1); a1++;
+        }
+        return;
+    }
+    at <<= 4; /* (the weights' number is a byte of its own then) */
+    step <<= 4;
+    while (ea != end) {
+        const s16 *s = wp_lin + (at >> 16);
+        const u32 k = (u8)(at >> 8);
+        const u32 *w = interp_p[k];
+        s32 r = a6_sat15(a6_smlad(*(const u32_2 *)(s + 2), w[1], a6_smuad(*(const u32_2 *)s, w[0])));
+        if (__builtin_expect(!k, 0)) r = s[1]; /* (a weight past 16 bits) */
+        at += step;
+        r = a6_mul(r, *ea++) >> 15;
+        *a0 = a6_smlawb(vl, r, *a0); a0++;
+        *a1 = a6_smlawb(vr, r, *a1); a1++;
+    }
 }
 #endif
 static __inline__ __attribute__((always_inline)) void voice_sums(Voice *__restrict__ v, int cnt, int sweep_l, int sweep_r,
@@ -888,10 +921,16 @@ static void voice_render(Voice *__restrict__ v, int c, int n, int frames, s32 (*
         int ph_env = v->phase;
         s32 e_env = v->env;
         int got;
+#ifdef KH1_ARM6
+        const int one = (kh1_spu2_neon & 0x301) == 0x301 && !nz && !quiet && !sweep_l && !sweep_r;
+        const u32 at0 = v->counter;
+#else
+        enum { one = 0 };
+#endif
         v->phase = (u8)ph;
         kh1_spu2_calls[5 + (kh1_spu2_neon & 1)]++;
         /* a quiet voice's wave still steps (its blocks, flags, ENDX and history), with nothing interpolated */
-        got = (kh1_spu2_neon & 1) ? wave_pass_lin(v, c, n, cnt, nz, quiet ? 0 : raw)
+        got = (kh1_spu2_neon & 1) ? wave_pass_lin(v, c, n, cnt, nz, quiet || one ? 0 : raw)
                                   : wave_pass(v, c, n, cnt, nz, quiet ? 0 : raw);
         if (got < cnt || v->phase == PH_OFF) {
             cnt = got;          /* stopped by a block end: env 0, off (block_end) */
@@ -901,6 +940,17 @@ static void voice_render(Voice *__restrict__ v, int c, int n, int frames, s32 (*
             v->phase = (u8)ph_env;
             v->env = e_env;
         }
+#ifdef KH1_ARM6
+        if (one) { /* (a voice that goes to both sums of a side goes to a third: voice_sums) */
+            static s32 sink7[2][MIX_MAX];
+            s32 *a0 = ml ? (mel ? mix_both[0] : dry[0]) : mel ? wet[0] : sink7[0], *a1 = mr ? (mer ? mix_both[1] : dry[1]) : mer ? wet[1] : sink7[1];
+            mix_both_on |= (ml && mel) || (mr && mer);
+            voice_one(at0, v->pitch > 0x3FFF ? 0x3FFF : v->pitch, env_at, cnt, v->vol[0], v->vol[1], a0, a1);
+            PROF_END(t, KH1_SP_WAVE);
+            if (kh1_spu2_prof && v->phase == PH_OFF) kh1_spu2_prof_n[KH1_SP_ENDED]++;
+            return;
+        }
+#endif
     }
     PROF_END(t, KH1_SP_WAVE);
     if (kh1_spu2_prof && v->phase == PH_OFF) kh1_spu2_prof_n[KH1_SP_ENDED]++;

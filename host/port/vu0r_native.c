@@ -246,8 +246,317 @@ static u32 np_b3870_hdr(u32 b) {
 
 /* the sprites the native func_001b8198 wrote (the log's vu0r line) */
 u32 kh1_vu0rn_b8198_drawn;
+u32 kh1_vu0rn_b8198_kind[7]; /* (the log's) calls by kind of loop; the last: parts looked at */
 
+#ifdef KH1_N3DS
+/* 2027-01-01: the parts of the loops without fog (kinds 1, 2, 4 and 5) straight into the native packet's words.  A spark of the swarms (src/ppp/ryjmb.nostrict.c) is a
+ * call of its own, 1,500 a picture over the Cave of Wonders' guardian, and took 8.7 us here: four lanes where one or two are wanted, one number at a time on an
+ * ARM11, the registers loaded and kept each time, the GIF's form written and read again.  The same operations in the same order on the lanes that are used, so the
+ * same words (the corners' largest and smallest are looked for before the centre is taken off: rounding keeps the order); what is smaller and larger is asked of
+ * the numbers' bits (a comparison of the VFP's stops the ARM11).  PlatVu0's registers stay as they were: nothing reads them after this.  Returns where the packet
+ * goes on, 0 when a corner is no finite number: the long way then, over it */
+int kh1_b8198_fast = 1;
+/* KH1_N3DS_VFPOISON=1, a test: after each of the quick ways that leave PlatVu0's registers as they were (this one, kemdl.nostrict.c's dtt_tri) they are filled with
+ * what is no number: whoever read one unset would show it */
+static int vf_poison = -1;
+void kh1_vf_poison(void) {
+    extern char *getenv(const char *);
+    u32 i, k;
+    if (vf_poison < 0) vf_poison = getenv("KH1_N3DS_VFPOISON") != 0;
+    if (!vf_poison) return;
+    for (i = 1; i < 32; i++)
+        for (k = 0; k < 4; k++) PlatVu0.vf[i][k] = PlatVu0Float(0x7FC12345u);
+    for (k = 0; k < 4; k++) PlatVu0.acc[k] = PlatVu0Float(0x7FC12345u);
+    PlatVu0.q = PlatVu0Float(0x7FC12345u);
+}
+typedef union { f32 f; u32 u; s32 s; } B81F;
+static __inline__ __attribute__((always_inline)) s32 b81_key(f32 v) { /* in the order of the numbers */
+    B81F b;
+    b.f = v;
+    return b.s ^ (s32)((u32)(b.s >> 31) >> 1);
+}
+static __attribute__((hot)) __inline__ __attribute__((always_inline)) u32 b8198_parts(u32 t8, u32 a1, u32 a2, s32 t7, u32 kind, const f32 (*M)[4], const f32 (*N)[4], const f32 *c, u32 cw, u64 t3, u32 *drawn) {
+    const u32 quad = kind >= 4, two = kind == 1 || kind == 4, nc = quad ? 4 : 2;
+    const f32 a12 = n8_abs(c[3]), a13 = n8_abs(c[7]), a14 = n8_abs(c[11]), b13 = N8_ROWS(a13);
+    const s32 k12 = b81_key(a12), m12 = b81_key(-a12), k13 = b81_key(a13), m13 = b81_key(-a13), l13 = b81_key(b13), n13 = b81_key(-b13), k14 = b81_key(a14), m14 = b81_key(-a14);
+    const u32 t3lo = (u32)t3, t3hi = (u32)(t3 >> 32);
+    u32 cnt = 0;
+    { /* (the third row times z, which is 0, is left out below: only a number that is none would show) */
+        const u32 *p = (const u32 *)M[2], *n = (const u32 *)N[2], e = 0x7F800000u;
+        if ((p[0] & e) == e || (p[1] & e) == e || (p[2] & e) == e || (p[3] & e) == e || (two && ((n[2] & e) == e || (n[3] & e) == e))) return 0;
+    }
+    for (; t7 > 0; t7--, a2 += quad ? 24 : 16, a1 += 8) {
+        const s16 *q = (const s16 *)VR_P(a2);
+        const u8 *k8 = P8(a1);
+        f32 X[4], Y[4], Z[4], lo, hi;
+        s32 kx[4], ky[4], kz[4], x0, x1, y0, y1, z0, z1, ix0 = 0, ix1 = 0, iy0 = 0, iy1 = 0, iz0 = 0, iz1 = 0;
+        u32 i, *o = (u32 *)VR_P(t8), rgba;
+        for (i = 0; i < nc; i++) {
+            const f32 x = (f32)q[i * 2] * 0.0625f, y = (f32)q[i * 2 + 1] * 0.0625f;
+            const f32 w = (M[0][3] * x + M[1][3] * y) + M[3][3];
+            f32 r;
+            B81F wb;
+            wb.f = w;
+            if (wb.s <= 0 && (quad || !i)) goto next; /* (zero or the sign: the flags asked for; of two corners the first one's alone) */
+            r = 1.0f / w;
+            X[i] = ((M[0][0] * x + M[1][0] * y) + M[3][0]) * r;
+            Y[i] = ((M[0][1] * x + M[1][1] * y) + M[3][1]) * r;
+            if (two && i != 3) { /* z through the second matrix (a strip's fourth corner through the first, as the original's) */
+                if (!quad && i) Z[i] = Z[0];
+                else Z[i] = ((N[0][2] * x + N[1][2] * y) + N[3][2]) * (1.0f / ((N[0][3] * x + N[1][3] * y) + N[3][3]));
+            } else Z[i] = ((M[0][2] * x + M[1][2] * y) + M[3][2]) * r;
+            kx[i] = b81_key(X[i]);
+            ky[i] = b81_key(Y[i]);
+            kz[i] = b81_key(Z[i]);
+            if ((u32)(kx[i] + 0x7F800000) >= 0xFF000000u || (u32)(ky[i] + 0x7F800000) >= 0xFF000000u || (u32)(kz[i] + 0x7F800000) >= 0xFF000000u) return 0;
+        }
+        x0 = x1 = kx[0]; y0 = y1 = ky[0]; z0 = z1 = kz[0];
+        for (i = 1; i < nc; i++) {
+            if (kx[i] > x1) x1 = kx[i], ix1 = (s32)i;
+            if (kx[i] < x0) x0 = kx[i], ix0 = (s32)i;
+            if (ky[i] > y1) y1 = ky[i], iy1 = (s32)i;
+            if (ky[i] < y0) y0 = ky[i], iy0 = (s32)i;
+            if (kz[i] > z1) z1 = kz[i], iz1 = (s32)i;
+            if (kz[i] < z0) z0 = kz[i], iz0 = (s32)i;
+        }
+        hi = X[ix1] - c[0];
+        lo = X[ix0] - c[0];
+        x1 = b81_key(hi);
+        x0 = b81_key(lo);
+        hi = Y[iy1] - c[1];
+        lo = Y[iy0] - c[1];
+        y1 = b81_key(hi);
+        y0 = b81_key(lo);
+        if (x1 < m13 || y1 < n13 || x0 > k13 || y0 > l13 || x1 > k14 || y1 > k14 || x0 < m14 || y0 < m14) goto next;
+        hi = Z[iz1] - c[2];
+        lo = Z[iz0] - c[2];
+        if (b81_key(hi) < m12 || b81_key(lo) > k12) goto next;
+        o[0] = t3lo;
+        o[1] = t3hi + ((u32)k8[7] << 5);
+        o[2] = k8[4];
+        o[3] = k8[5];
+        /* (a byte x a byte / 128 is exact in 24 bits, so the number cut to a whole one is the product's own bits) */
+        rgba = (k8[0] * (cw & 0xFF) >> 7 & 0xFF) | (k8[1] * (cw >> 8 & 0xFF) >> 7 & 0xFF) << 8 | (k8[2] * (cw >> 16 & 0xFF) >> 7 & 0xFF) << 16 | (k8[3] * (cw >> 24) >> 7) << 24;
+        {
+            const s16 *st = q + nc * 2;
+            f32 *f = (f32 *)o;
+            const f32 s = (f32)st[0] * (1.0f / 4096.0f), t = (f32)st[1] * (1.0f / 4096.0f), s2 = s + (f32)st[2] * (1.0f / 4096.0f), tt2 = t + (f32)st[3] * (1.0f / 4096.0f);
+            if (quad) {
+                f[4] = s;   f[5] = t;
+                f[12] = s2; f[13] = t;
+                f[20] = s;  f[21] = tt2;
+                f[28] = s2; f[29] = tt2;
+            } else {
+                f[4] = s;   f[5] = t;
+                f[12] = s2; f[13] = tt2;
+            }
+        }
+        for (i = 0; i < nc; i++) {
+            u32 *v = o + 4 + i * 8;
+            v[2] = 0x3F800000u;
+            v[3] = rgba;
+            v[4] = (u32)(s32)(X[i] * 16.0f); /* (within the guard band) */
+            v[5] = (u32)(s32)(Y[i] * 16.0f);
+            {
+                B81F zb;
+                zb.f = Z[i];
+                v[6] = (u32)((zb.u & 0x7FFFFFFFu) < 0x4C800000u ? (s32)(Z[i] * 16.0f) : PlatVu0Ftoi0(Z[i] * 16.0f)); /* (below 2^26: a whole number of 31 bits) */
+            }
+            v[7] = quad && i < 2 ? 0x8000u : 0;
+        }
+        cnt++;
+        t8 += 16 + nc * 32;
+    next:;
+    }
+    kh1_np_built_prims += cnt;
+    *drawn = cnt;
+    return t8;
+}
+#endif
+
+#ifdef KH1_N3DS
+/* the four-cornered ones once more, written out: a spark is one of them, and the loop above asks for each corner which kind it is.  The same numbers from the same
+ * operations; the largest and smallest are kept as keys (b81_key turned round is itself: the number comes back from it), and whether all are finite is asked of
+ * those alone.  two: z of the first three through the second matrix */
+static __inline__ f32 b81_unkey(s32 k) { B81F b; b.s = k ^ (s32)((u32)(k >> 31) >> 1); return b.f; }
+static __inline__ __attribute__((always_inline)) u32 b8198_quads(u32 t8, u32 a1, u32 a2, s32 t7, const int two, const f32 (*M)[4], const f32 (*N)[4], const f32 *c, u32 cw, u64 t3, u32 *drawn) {
+    const f32 a12 = n8_abs(c[3]), a13 = n8_abs(c[7]), a14 = n8_abs(c[11]), b13 = N8_ROWS(a13);
+    const s32 k12 = b81_key(a12), m12 = b81_key(-a12), k13 = b81_key(a13), m13 = b81_key(-a13), l13 = b81_key(b13), n13 = b81_key(-b13), k14 = b81_key(a14), m14 = b81_key(-a14);
+    const f32 m00 = M[0][0], m01 = M[0][1], m02 = M[0][2], m03 = M[0][3], m10 = M[1][0], m11 = M[1][1], m12f = M[1][2], m13f = M[1][3], m30 = M[3][0], m31 = M[3][1], m32 = M[3][2], m33 = M[3][3];
+    const f32 n02 = N[0][2], n03 = N[0][3], n12 = N[1][2], n13f = N[1][3], n32 = N[3][2], n33 = N[3][3], six = 0.0625f, one = 1.0f, sixteen = 16.0f;
+    u32 cnt = 0;
+    {
+        const u32 *p = (const u32 *)M[2], *n = (const u32 *)N[2], e = 0x7F800000u;
+        if ((p[0] & e) == e || (p[1] & e) == e || (p[2] & e) == e || (p[3] & e) == e || (two && ((n[2] & e) == e || (n[3] & e) == e))) return 0;
+    }
+    for (; t7 > 0; t7--, a2 += 24, a1 += 8) {
+        const s16 *q = (const s16 *)VR_P(a2);
+        const u8 *k8 = P8(a1);
+        u32 *o = (u32 *)VR_P(t8), rgba;
+        f32 X0, X1, X2, X3, Y0, Y1, Y2, Y3, Z0, Z1, Z2, Z3;
+        s32 x0, x1, y0, y1, z0, z1, k;
+#define B81_CORNER(i, X, Y, Z) \
+        { const f32 x = (f32)q[(i) * 2] * six, y = (f32)q[(i) * 2 + 1] * six, w = (m03 * x + m13f * y) + m33; \
+          f32 r; B81F wb; wb.f = w; \
+          if (wb.s <= 0) continue; \
+          r = one / w; \
+          X = ((m00 * x + m10 * y) + m30) * r; \
+          Y = ((m01 * x + m11 * y) + m31) * r; \
+          if (two && (i) != 3) Z = ((n02 * x + n12 * y) + n32) * (one / ((n03 * x + n13f * y) + n33)); \
+          else Z = ((m02 * x + m12f * y) + m32) * r; }
+        B81_CORNER(0, X0, Y0, Z0)
+        B81_CORNER(1, X1, Y1, Z1)
+        B81_CORNER(2, X2, Y2, Z2)
+        B81_CORNER(3, X3, Y3, Z3)
+#undef B81_CORNER
+#define B81_ENDS(lo, hi, A, B, C, D) \
+        lo = hi = b81_key(A); \
+        k = b81_key(B); if (k > hi) hi = k; if (k < lo) lo = k; \
+        k = b81_key(C); if (k > hi) hi = k; if (k < lo) lo = k; \
+        k = b81_key(D); if (k > hi) hi = k; if (k < lo) lo = k; \
+        if (hi >= 0x7F800000 || lo <= -0x7F800001) return 0 /* (no finite number is past those; one that is none is) */
+        B81_ENDS(x0, x1, X0, X1, X2, X3);
+        B81_ENDS(y0, y1, Y0, Y1, Y2, Y3);
+        B81_ENDS(z0, z1, Z0, Z1, Z2, Z3);
+#undef B81_ENDS
+        x1 = b81_key(b81_unkey(x1) - c[0]);
+        x0 = b81_key(b81_unkey(x0) - c[0]);
+        y1 = b81_key(b81_unkey(y1) - c[1]);
+        y0 = b81_key(b81_unkey(y0) - c[1]);
+        if (x1 < m13 || y1 < n13 || x0 > k13 || y0 > l13 || x1 > k14 || y1 > k14 || x0 < m14 || y0 < m14) continue;
+        if (b81_key(b81_unkey(z1) - c[2]) < m12 || b81_key(b81_unkey(z0) - c[2]) > k12) continue;
+        o[0] = (u32)t3;
+        o[1] = (u32)(t3 >> 32) + ((u32)k8[7] << 5);
+        o[2] = k8[4];
+        o[3] = k8[5];
+        rgba = (k8[0] * (cw & 0xFF) >> 7 & 0xFF) | (k8[1] * (cw >> 8 & 0xFF) >> 7 & 0xFF) << 8 | (k8[2] * (cw >> 16 & 0xFF) >> 7 & 0xFF) << 16 | (k8[3] * (cw >> 24) >> 7) << 24;
+        {
+            const s16 *st = q + 8;
+            f32 *f = (f32 *)o;
+            const f32 u = 1.0f / 4096.0f, s_ = (f32)st[0] * u, t = (f32)st[1] * u, s2 = s_ + (f32)st[2] * u, t2 = t + (f32)st[3] * u;
+#define B81_OUT(i, S, T, X, Y, Z, F) \
+            { u32 *v = o + 4 + (i) * 8; B81F zb; \
+              f[4 + (i) * 8] = S; f[5 + (i) * 8] = T; v[2] = 0x3F800000u; v[3] = rgba; \
+              v[4] = (u32)(s32)(X * sixteen); v[5] = (u32)(s32)(Y * sixteen); \
+              zb.f = Z; v[6] = (u32)((zb.u & 0x7FFFFFFFu) < 0x4C800000u ? (s32)(Z * sixteen) : PlatVu0Ftoi0(Z * sixteen)); v[7] = F; }
+            B81_OUT(0, s_, t, X0, Y0, Z0, 0x8000u)
+            B81_OUT(1, s2, t, X1, Y1, Z1, 0x8000u)
+            B81_OUT(2, s_, t2, X2, Y2, Z2, 0)
+            B81_OUT(3, s2, t2, X3, Y3, Z3, 0)
+#undef B81_OUT
+        }
+        cnt++;
+        t8 += 144;
+    }
+    kh1_np_built_prims += cnt;
+    *drawn = cnt;
+    return t8;
+}
+static __attribute__((noinline, hot)) u32 b8198_quads1(u32 t8, u32 a1, u32 a2, s32 t7, const f32 (*M)[4], const f32 (*N)[4], const f32 *c, u32 cw, u64 t3, u32 *drawn) { return b8198_quads(t8, a1, a2, t7, 1, M, N, c, cw, t3, drawn); }
+static __attribute__((noinline, hot)) u32 b8198_quads0(u32 t8, u32 a1, u32 a2, s32 t7, const f32 (*M)[4], const f32 *c, u32 cw, u64 t3, u32 *drawn) { return b8198_quads(t8, a1, a2, t7, 0, M, M, c, cw, t3, drawn); }
+int kh1_dma_gif_quick(int after, u32 sender);
+u32 kh1_ppp_open(u32 tadr, u32 need);
+void kh1_ppp_close(u32 tadr, u32 sender, u32 qw);
+u32 kh1_vu0rn_b8198_quick[2]; /* (the log's) calls that went the short way; of them packets handed over without a chain */
+/* 2027-01-01: the whole call for those parts, in a function of its own (inside the long one, 10,500 instructions, the compiler kept nearly every number on the
+ * stack), and the packet straight into the effects' batch where it would be copied to: a spark's was made in the scratchpad, sent by the PS2's registers,
+ * walked as a chain and checked, and copied: 5 of its 15 us.  The same words at the same places, the same head in the same order.  0: not this one, the
+ * long way (nothing done) */
+static __attribute__((noinline, hot)) int b8198_short(u32 src, u32 prm, u32 n, u32 *back) {
+    const u32 a3 = LHU(prm + 2), quad = LHU(src) & 8, two = LW(prm + 28), kind = (quad ? 3 : 0) + (two ? 1 : 2), ot = a3 & 0x80, more = a3 & 0x10;
+    const s32 t7 = (s32)LHU(src + 2);
+    u32 t9, at, t8, e, cnt = 0, d, v;
+    s32 i = 0;
+    u64 t3;
+    if (a3 & 0xc00 || t7 <= 0 || t7 > 400) return 0; /* (400: what the batch takes at once) */
+    if (ot) {
+        if (!((s32)(LW(D_00616228) + n) < (s32)LW(D_00616230))) return 0;
+        t9 = at = (LW(prm + 20) + 15) & ~15u;
+    } else {
+        i = (s8)D_00372EA0[0];
+        at = LW(ADR(D_00372EA8) + (u32)i * 4);
+        if (!kh1_dma_gif_quick(0, 0) || !(t9 = kh1_ppp_open(at, (u32)t7 * 9 + 8))) return 0;
+    }
+    t8 = t9 + (more ? 96 : 80);
+    t3 = vr_ld64(src + 16) + ((u64)LHU(prm + 10) << 37 | LHU(prm + 8));
+    {
+        const f32 (*M)[4] = (const f32 (*)[4])VR_P(LW(prm + 16) & ~15u), *c = (const f32 *)VR_P((ADR(D_003730A0) + 48) & ~15u);
+        const u32 a1 = src + LW(src + 4), a2 = src + 32;
+        if (quad) e = two ? b8198_quads1(t8, a1, a2, t7, M, (const f32 (*)[4])VR_P(two & ~15u), c, LW(prm + 4), t3, &cnt) : b8198_quads0(t8, a1, a2, t7, M, c, LW(prm + 4), t3, &cnt);
+        else e = b8198_parts(t8, a1, a2, t7, kind, M, two ? (const f32 (*)[4])VR_P(two & ~15u) : M, c, LW(prm + 4), t3, &cnt);
+    }
+    if (!e) return 0;
+    t8 = e;
+    kh1_vu0rn_b8198_kind[kind]++;
+    kh1_vu0rn_b8198_kind[6] += (u32)t7;
+    kh1_vu0rn_b8198_quick[0]++;
+    if (!ot) SW(ADR(D_00372EA8) + (u32)(i + 1) * 4, at + 8192); /* (the block after it, for whoever works within) */
+    if (cnt) {
+        u32 *h = (u32 *)VR_P(t9), npost = 0;
+        const u32 *c = (const u32 *)VR_P(ADR(D_0061E830)), *z = (const u32 *)VR_P(ADR(D_0061E860));
+        const u32 prim = (quad ? KH1_NP_QUADS : KH1_NP_SPRITES) | 1u << 15 | (quad ? 0x54u : 0x56u) << 16;
+        np_ent(t9 + 48, KH1_NPS_REG, 8, 5, 0); /* CLAMP_1 5 (PACKED) */
+        v = t9 + 64;
+        if (more) {
+            np_ent(v, KH1_NPS_REG, 71, 0x3000D, 0); /* TEST_1 (A+D 71) */
+            v += 16;
+        }
+        if (ot) np_ent(v, KH1_NPS_NONE, 0, 0, 0); /* (NOP) */
+        else np_ent(v, KH1_NPS_REG, c[2], c[0], c[1]); /* (A+D: the register in the low byte) */
+        if (more) { /* the tail: a tag and the A+D of D_0061E860 */
+            np_ent(t8, KH1_NPS_TAG, 0, 0, 0);
+            np_ent(t8 + 16, KH1_NPS_REG, z[2], z[0], z[1]);
+            t8 += 32;
+            npost = 2;
+        }
+        h[4] = KH1_NP_TAG0((t8 - t9 - 32) >> 4);
+        h[5] = KH1_NP_TAG1;
+        h[6] = KH1_NP_TAG2;
+        h[7] = KH1_NP_TAG3;
+        h[8] = KH1_NP_MAGIC;
+        h[9] = prim;
+        h[10] = cnt & 0xffff;
+        h[11] = (more ? 3u : 2u) | npost << 8 | 66u << 16;
+        kh1_np_built++;
+        d = (t8 - t9) >> 4;
+        if (ot) { /* into the ordering table at the priority: prm's +12, or the packet's last depth / 12288, 0-255 */
+            s32 pr = a3 & 0x20 ? (s32)LH(prm + 12) : (s32)LW(t8 - 8) / 12288;
+            u32 node, tail;
+            pr = pr < 0 ? 0 : pr < 256 ? pr : 255;
+            h[0] = 0x20000000u | (d - 1);
+            h[2] = h[3] = 0;
+            node = ADR(D_0061EEA0) + 0x100 + (u32)pr * 16;
+            tail = LW(node + 8);
+            SW(node + 8, t9);
+            SW(tail + 4, t9);
+            h[1] = node + 16;
+        } else {
+            kh1_vu0rn_b8198_quick[1]++;
+            kh1_ppp_close(at, ADR(D_003730A0), d - 1); /* (the sender: any word of its own, the same for all of them) */
+            kh1_dma_gif_quick(1, ADR(D_003730A0));
+        }
+    }
+    if (vf_poison) kh1_vf_poison();
+    kh1_vu0rn_b8198_drawn += cnt;
+    if (ot) {
+        u32 a = ADR(D_00616228);
+        SW(a, LW(a) + (t8 - LW(&D_00616224)));
+        *back = t8;
+    } else *back = LW(prm + 20);
+    return 1;
+}
+#endif
+#ifdef KH1_N3DS
+static u32 b8198_long(u32 src, u32 prm, u32 n);
+#endif
 u32 kh1_vu0rn_func_001b8198(u32 src, u32 prm, u32 n) {
+#ifdef KH1_N3DS
+    u32 r;
+    if (kh1_b8198_fast && kh1_pppnat_emit && b8198_short(src, prm, n, &r)) return r;
+    return b8198_long(src, prm, n);
+}
+static __attribute__((noinline)) u32 b8198_long(u32 src, u32 prm, u32 n) {
+#endif
     u32 a3 = LHU(prm + 2), t8, t9, a1, a2, fog = ADR(D_00372800), cnt = 0;
     u32 sf = LHU(src), kind;
     s32 t7;
@@ -281,6 +590,23 @@ u32 kh1_vu0rn_func_001b8198(u32 src, u32 prm, u32 n) {
 
     /* the set-up the six share */
     t7 = (s32)LHU(src + 2);
+    kh1_vu0rn_b8198_kind[kind]++;
+    kh1_vu0rn_b8198_kind[6] += (u32)t7;
+#ifdef KH1_N3DS
+    if (np && kh1_b8198_fast && kind != 0 && kind != 3 && t7 > 0) {
+        const u32 cw = LW(prm + 4);
+        u32 e;
+        t3 = vr_ld64(src + 16) + ((u64)LHU(prm + 10) << 37 | LHU(prm + 8));
+        e = b8198_parts(t8, a1, a2, t7, kind, (const f32 (*)[4])VR_P(LW(prm + 16) & ~15u), (const f32 (*)[4])VR_P((kind == 1 || kind == 4 ? LW(prm + 28) : LW(prm + 16)) & ~15u),
+                        (const f32 *)VR_P((ADR(D_003730A0) + 48) & ~15u), cw, t3, &cnt);
+        if (e) {
+            t8 = e;
+            if (vf_poison) kh1_vf_poison();
+            goto header;
+        }
+        cnt = 0;
+    }
+#endif
     v1 = v4_words(0x3C000000u, 0, 0, 0);
     v15 = v4_mul(n8_col(LW(prm + 4)), v4_bc(v1, 0));
     {
@@ -719,6 +1045,9 @@ u32 kh1_vu0rn_func_001b8198(u32 src, u32 prm, u32 n) {
         PlatVu0.clip = v4_clipj(v5, v4_w(v14)) << 18 | v4_clipj(v6, v4_w(v14)) << 12 | v4_clipj(v5, v4_w(v12)) << 6 |
                        v4_clipj(v6, v4_w(v12));
 
+#ifdef KH1_N3DS
+header:
+#endif
     /* the packet's header (0x001B94C8) */
     {
         u32 nl = cnt & 0xffff, fge = a3 & 0x800 ? 32 : 0, quad = LHU(src) & 8;

@@ -11,6 +11,7 @@ void kh1_n3ds_where_me(int k); /* this thread is the profile's 0 (the game), 1 (
 void kh1_n3ds_audio_init(void), kh1_n3ds_audio_stop(void), kh1_n3ds_audio_prof(unsigned ticks); /* audio.c */
 extern unsigned kh1_n3ds_snd_us[2], kh1_n3ds_snd_late, kh1_n3ds_snd_ticks, kh1_n3ds_snd_by[4];
 int kh1_n3ds_idle(int core);
+void kh1_perf_tick(int who), kh1_perf_said(void), kh1_perf_memory(void); /* perf.c: the processor's own counters, for a card with a file /3ds/kh1/perf */
 /* threads.c: the app's threads, ended before it is */
 extern volatile bool kh1_n3ds_closing;
 Thread kh1_n3ds_thread(ThreadFunc fn, void *arg, size_t stack, int prio, int core);

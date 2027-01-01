@@ -31,7 +31,7 @@
 
 bool C3Di_SplitFrame(u32 **pBuf, u32 *pSize); /* the library's (base.c) */
 
-#define ENTRIES 64 /* a picture's commands: its lists, copies and clears */
+#define ENTRIES 160 /* a picture's commands: its lists, copies and clears; twice where there is one for each eye */
 typedef struct {
     gxCmdQueue_s q;
     gxCmdEntry_s entry[ENTRIES];
@@ -74,11 +74,11 @@ QueueSeen queue_seen;
 QueueLine queue_line[256];
 volatile int queue_late_ms;
 volatile unsigned queue_spare, queue_spares;
-static u8 *top_fb[3];
+static u8 *top_fb[3], *right_fb[3]; /* (the right eye's: while the slider is up) */
 static u32 top_mode, made;
 static volatile u32 vb, drawn, put, seen, put_vb;
 static volatile u64 vb_at;
-static struct { u32 step, count; u64 done; } of[4]; /* count: the beat it is counted by (step, but for KH1_N3DS_BEAT=0) */
+static struct { u32 step, count; u64 done; const u8 *right; } of[4]; /* count: the beat it is counted by (step, but for KH1_N3DS_BEAT=0) */
 static Picture *volatile waits; /* given, its buffer still on the screen */
 static u64 waits_at;
 
@@ -88,7 +88,7 @@ static void put_next(void) {
         const u32 nr = put + 1, step = of[nr & 3].step, count = of[nr & 3].count, to = vb + 1, gap = to - put_vb;
         if (step && (s32)gap < (s32)step) break;
         side ^= 1;
-        gspPresentBuffer(GSP_SCREEN_TOP, side, top_fb[nr % 3], top_fb[nr % 3], GSP_SCREEN_WIDTH * 3, top_mode);
+        { const u8 *right = of[nr & 3].right; gspPresentBuffer(GSP_SCREEN_TOP, side, top_fb[nr % 3], right ? right : top_fb[nr % 3], GSP_SCREEN_WIDTH * 3, right ? (top_mode & ~(1u << 6)) | 1u << 5 : top_mode); }
         put_vb = to;
         put = nr;
         if (count) {
@@ -303,6 +303,54 @@ void C3D_FrameSplit(u8 flags) {
     u32 *buf, size;
     if (inFrame && C3Di_SplitFrame(&buf, &size)) GX_ProcessCommandList(buf, size * 4, flags);
 }
+/* ---- a picture for each eye */
+static unsigned eyes_from, eyes_to;
+static bool eyes_two; /* the picture in hand has its left one on the way: the last transfer is the right one's */
+bool queue_eyes_room(bool want) {
+    const u32 bytes = GSP_SCREEN_WIDTH * GSP_SCREEN_HEIGHT_TOP * 3;
+    int i;
+    if (!top_fb[0]) return false;
+    if (want == (right_fb[2] != NULL)) return want;
+    if (want) {
+        for (i = 0; i < 3; i++) if (!right_fb[i]) {
+            if (!(right_fb[i] = linearAlloc(bytes))) return false; /* (the caller makes room and asks again) */
+            memset(right_fb[i], 0, bytes);
+            GSPGPU_FlushDataCache(right_fb[i], bytes);
+        }
+        return true;
+    }
+    for (i = 0; i < 4; i++) if (of[i].right) return false; /* (one of the last pictures still shows them) */
+    for (i = 0; i < 3; i++) { linearFree(right_fb[i]); right_fb[i] = NULL; }
+    return false;
+}
+void queue_eyes_from(void) { C3D_FrameSplit(0); eyes_from = eyes_to = pic[at].q.numEntries; }
+void queue_eyes_to(void) { C3D_FrameSplit(0); eyes_to = pic[at].q.numEntries; }
+bool queue_eyes_turn(C3D_RenderTarget *screen, u32 *const *flip, unsigned n) {
+    Picture *p = &pic[at];
+    unsigned i, k = 0, all = 0;
+    if (!inFrame || !right_fb[2]) return false;
+    C3D_FrameSplit(0);
+    for (i = eyes_from; i < eyes_to; i++) if ((p->entry[i].data[0] & 0xFF) == 1) all += p->entry[i].data[2] / 4;
+    if (p->q.numEntries + (eyes_to - eyes_from) + 12 > ENTRIES || all + 8192 > gpuCmdBufSize) return false;
+    { const u32 dim = GX_BUFFER_DIM((u32)screen->frameBuf.width, (u32)screen->frameBuf.height); GX_DisplayTransfer((u32 *)screen->frameBuf.colorBuf, dim, (u32 *)top_fb[(made + 1) % 3], dim, screen->transferFlags); }
+    for (i = eyes_from; i < eyes_to; i++) {
+        gxCmdEntry_s e = p->entry[i];
+        const u32 kind = e.data[0] & 0xFF;
+        if (kind == 1) {
+            const u32 *s = (const u32 *)e.data[1], w = e.data[2] / 4;
+            u32 *o = gpuCmdBuf;
+            memcpy(o, s, w * 4);
+            while (k < n && (flip[k] < s || flip[k] >= s + w)) k++; /* (in the order they were written) */
+            for (; k < n && flip[k] >= s && flip[k] < s + w; k++) { o[flip[k] - s] ^= 0x80000000u; o[flip[k] - s + 2] ^= 0x80000000u; }
+            gpuCmdBuf += w;
+            gpuCmdBufSize -= w;
+            gpuCmdBufOffset = 0;
+            e.data[1] = (u32)o;
+        } else if (kind != 2) continue; /* (a texture's move is made; a clear comes again) */
+        gxCmdQueueAdd(&p->q, &e);
+    }
+    return eyes_two = true;
+}
 void C3D_FrameEnd(u8 flags) {
     extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
     Picture *p = &pic[at];
@@ -336,13 +384,15 @@ void C3D_FrameEnd(u8 flags) {
             p->nr = ++made;
             of[p->nr & 3].step = queue_beat == 3 ? 0 : queue_beat;
             of[p->nr & 3].count = queue_beat == 3 ? 2 : queue_beat;
-            GX_DisplayTransfer((u32 *)t->frameBuf.colorBuf, dim, (u32 *)top_fb[p->nr % 3], dim, t->transferFlags);
+            of[p->nr & 3].right = eyes_two ? right_fb[p->nr % 3] : NULL;
+            GX_DisplayTransfer((u32 *)t->frameBuf.colorBuf, dim, (u32 *)(eyes_two ? right_fb : top_fb)[p->nr % 3], dim, t->transferFlags);
         } else
         C3D_FrameBufTransfer(&t->frameBuf, t->screen, t->side, t->transferFlags);
         if (t->screen == GFX_TOP) { p->top = true; if (t->side == GFX_RIGHT) p->stereo = true; }
         else if (t->screen == GFX_BOTTOM) p->bottom = true;
     }
     inFrame = false;
+    eyes_two = false;
     GX_BindQueue(&single.q);
     p->begun = false;
     p->pending = true;

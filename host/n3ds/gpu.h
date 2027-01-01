@@ -43,6 +43,7 @@ extern unsigned gpu_tex_budget; /* bytes of textures kept when some are not in u
 enum { GPU_SRC_RGBA8 = 1, GPU_SRC_A1B5G5R5, GPU_SRC_P8, GPU_SRC_P4 };
 #define GPU_SOURCES 1024u
 #define GPU_PALETTES 512u
+extern unsigned gpu_fades[3]; /* draws of a palette mixed of two (platform/fade.h): by the combiner, not, textures made for them */
 
 bool gpu_init(void);
 void gpu_exit(void);
