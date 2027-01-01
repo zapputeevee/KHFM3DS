@@ -148,7 +148,7 @@ static void say(int row, const char *fmt, ...) {
     gfxFlushBuffers();
 }
 
-#define BUILD "Beta 1 (build 54)" /* on the lower screen, and the log's first line */
+#define BUILD "Beta 1 (build 55)" /* on the lower screen, and the log's first line */
 static void texts(void) { /* the text screen, but for its numbers */
     say(2, " Kingdom Hearts Final Mix 3D\x1b[3;1H " BUILD);
     say(10, " A attack / confirm    B jump / back");
@@ -752,6 +752,8 @@ static int hit_of(void) { /* KH1_N3DS_HITOF=n: each hit takes n (a boss whose pa
 static const u8 *foe(void) { /* (the tests') who is fought: a boss before the others, the strongest first; NULL: nobody */
     const u8 *best = NULL;
     s32 most = 0;
+    static int only = -1; /* KH1_N3DS_FOEKIND=kind: nobody but those (a boss no blow reaches stands before his parts) */
+    if (only < 0) only = getenv("KH1_N3DS_FOEKIND") ? atoi(getenv("KH1_N3DS_FOEKIND")) : 0;
     for (unsigned i = 0; i < 64; i++) {
         const u8 *a = D_002C64A0 + i * 0x4B0, *st, *info;
         u64 fl;
@@ -759,6 +761,7 @@ static const u8 *foe(void) { /* (the tests') who is fought: a boss before the ot
         if ((fl & 0x300000000ull) != 0x100000000ull || (fl >> 37 & 3) != 2) continue;
         st = *(u8 *const *)(a + 0x6c); info = *(u8 *const *)(a + 0x130);
         if (!st || !info || (*(const u32 *)a & 0x200) || *(const u16 *)(info + 0x4c) < 10 || (*(const s32 *)(st + 0x3c) <= 0 && !hit_of())) continue;
+        if (only && *(const u16 *)(info + 0x4c) != only) continue;
         if (*(const s32 *)(st + 0x40) > most) { most = *(const s32 *)(st + 0x40); best = a; }
     }
     return best;
@@ -886,6 +889,21 @@ void kh1_n3ds_frame(unsigned long frame) {
         if (at && id && frame >= at && kh1_player_now) {
             if (D_0037A378) at = 0;
             else if ((frame - at) % 60 == 0) { printf("kh1-test: frame %lu: %08x is used\n", frame, (unsigned)id); func_001c48c8(id, 0, NULL); }
+        }
+    }
+    { /* KH1_N3DS_TELL=vblank:thing:message,..: what one thing in the room tells another, told by the test at that time (Ursula's cauldron, which wants forty points of magic) */
+        extern int func_00137330(int to, int from, int what), func_00123488(int id);
+        static const char *at; static int on = -1;
+        if (on < 0) { at = getenv("KH1_N3DS_TELL"); on = at != NULL; }
+        while (on && at && *at) {
+            char *c; const unsigned long v = strtoul(at, &c, 10); long id, what; int who;
+            if (*c != ':') { at = NULL; break; }
+            if (frame < v || !kh1_player_now) break;
+            id = strtol(c + 1, &c, 10); what = *c == ':' ? strtol(c + 1, &c, 10) : 0;
+            who = func_00123488((int)id);
+            printf("kh1-test: frame %lu: %08lx is told %ld%s\n", frame, (unsigned long)id, what, who ? "" : ": it is not there");
+            if (who) func_00137330(who, 0, (int)what);
+            at = *c == ',' ? c + 1 : NULL;
         }
     }
     { /* KH1_N3DS_TOPOINTS=1: to each place the room's script measures his distance to (sceneskip.c), one each 150 vblanks, until a scene begins; again after 20 s without one */

@@ -38,6 +38,96 @@ index d5420065..28c64486 100644
 +#endif
 +
  #endif /* KH1_VM_VM_OBJ_H */
+diff --git a/src/camera/fieldcam.c b/src/camera/fieldcam.c
+index 64afec0f..beece17c 100644
+--- a/src/camera/fieldcam.c
++++ b/src/camera/fieldcam.c
+@@ -704,6 +704,9 @@ void func_00178ef8(void) {
+         if (((*(u32 *)&D_002C5960) >> 4) & 1) {
+             PlatVu0CopyVector(&D_005758D0, &p);
+         } else {
++#ifdef KH1_N3DS
++            s32 steps = 0;
++#endif
+             lim = 20.0f;
+             do {
+                 PlatVu0CopyVector(&s.a, &D_005758D0);
+@@ -718,6 +721,17 @@ void func_00178ef8(void) {
+                 s.r = 40.0f;
+                 r = func_00118868(&s);
+                 PlatVu0CopyVector(&D_005758D0, &s.out);
++#ifdef KH1_N3DS
++                /* 2027-01-01: at most 50 steps of 20 make the 1000 above.  A step that was pushed back and told of no hit went on for good, and the game stood
++                 * (src/coll/mapcoll.c func_00118868, where it came from, is mended; this is for whatever else may do it) */
++                if (++steps > 200) {
++                    extern int printf(const char *, ...); static int told;
++                    if (told++ < 20) printf("kh1-cam: the camera does not get there: from %g %g %g to %g %g %g, %g away; it looks at %g %g %g; the one it follows is at %g %g %g\n", D_005758D0.x, D_005758D0.y, D_005758D0.z, p.x, p.y, p.z, d,
++                                            D_005758E0.x, D_005758E0.y, D_005758E0.z, ((f32 *)D_00575894)[4], ((f32 *)D_00575894)[5], ((f32 *)D_00575894)[6]);
++                    PlatVu0CopyVector(&D_005758D0, &p);
++                    break;
++                }
++#endif
+             } while (r == 0 && d >= lim);
+         }
+         if (!func_00177740(&D_005758D0)) func_001779e8(&D_005758D0, &D_005758E0, D_00362680.y);
+diff --git a/src/camera/fieldcam.nostrict.c b/src/camera/fieldcam.nostrict.c
+index fa4d6847..36f4df1c 100644
+--- a/src/camera/fieldcam.nostrict.c
++++ b/src/camera/fieldcam.nostrict.c
+@@ -53,6 +53,9 @@ s32 func_00177488(V4_74 *out, V4_74 *a, V4_74 *b) {
+     Sph74 s;
+     s32 hit, n;
+     f32 d, lim;
++#ifdef KH1_N3DS
++    s32 steps = 0;
++#endif
+     PlatVu0SubVector(&r.d, b, a);
+     PlatVu0CopyVector(&r.p, a);
+     func_00118d78(&r);
+@@ -74,6 +77,13 @@ body:
+     PlatVu0CopyVector(out, &s.out);
+     if (n) goto done;
+     if (!(d >= lim)) goto done;
++#ifdef KH1_N3DS
++    if (++steps > 200) { /* (the same as in func_00178ef8, fieldcam.c) */
++        extern int printf(const char *, ...); static int told;
++        if (told++ < 20) printf("kh1-cam: a look does not get there: %g %g %g, %g away\n", out->x, out->y, out->z, d);
++        goto done;
++    }
++#endif
+ test:
+     PlatVu0CopyVector(&s.p, out);
+     PlatVu0SubVector(&v, &r.hit, out);
+diff --git a/src/coll/mapcoll.c b/src/coll/mapcoll.c
+index 0b67cdf4..6195c482 100644
+--- a/src/coll/mapcoll.c
++++ b/src/coll/mapcoll.c
+@@ -1865,7 +1865,13 @@ s32 func_00118868(Mov *o) {
+     func_001047c8();
+ loop:
+     hit = 0;
++#ifdef KH1_PS2
+     res = ((s32 (*)(ColObj *, f32 *, s32))func_0011b6a0)(&obj, a, 1);
++#else
++    /* 2027-01-01: one bit for each thing in the room, 64 of them; the EE's register holds all whatever the type says, here those of the 32nd on were lost: the
++     * step was pushed back and told of no hit, and the camera (src/camera/fieldcam.c) asked again for good (the World of Chaos, 16,33) */
++    res = ((u64 (*)(ColObj *, f32 *, s32))func_0011b6a0)(&obj, a, 1) != 0;
++#endif
+     q.mn[0] = a[0] - o->x20;
+     q.mn[2] = a[2] - o->x20;
+     q.mn[1] = a[1] - o->x20;
+@@ -1917,7 +1923,11 @@ typedef struct { V4_52 a; V4_52 b; f32 r; s32 x24; u8 pad[0x58]; } Sph52;
+ #define func_00117db0 ((void (*)()) func_00117db0)
+ #define func_00119a20 ((s32 (*)(s32, void *, void *, void *, f32 *)) func_00119a20)
+ #define func_00119ad8 ((s32 (*)(s32, s32, void *, void *, void *, f32 *)) func_00119ad8)
++#ifdef KH1_PS2
+ #define func_0011b6a0 ((s32 (*)(Sph52 *, f32 *, s32)) func_0011b6a0)
++#else /* (all 64 bits: see func_00118868) */
++#define func_0011b6a0 ((u64 (*)(Sph52 *, f32 *, s32)) func_0011b6a0)
++#endif
+ s32 func_00118b58(Probe52 *o) {
+     V4_52 pt, x, n;
+     Box52 box;
 diff --git a/src/event/effect.c b/src/event/effect.c
 index a91b57a8..7efffa94 100644
 --- a/src/event/effect.c
@@ -833,6 +923,22 @@ index fe910482..36104495 100644
          PlatVu0AddVector(b->v120, b->v120, t);
      }
  }
+diff --git a/src/obj/objmove.nostrict.c b/src/obj/objmove.nostrict.c
+index 1f233859..2dbf30a4 100644
+--- a/src/obj/objmove.nostrict.c
++++ b/src/obj/objmove.nostrict.c
+@@ -318,7 +318,11 @@ typedef struct {
+     u8 pad308[0x314 - 0x308];
+     u16 h314;
+ } W606F3;
++#ifdef KH1_PS2
+ s32 func_001166e8(W606V4f *);
++#else
++u64 func_001166e8(W606V4f *); /* (one bit for each thing in the room: src/coll/mapcoll.c func_00118868) */
++#endif
+ #define func_001429f8 ((s32 (*)(W606V4f *, W606V4f *, W606V4f *)) func_001429f8)
+ s32 func_00143080(W606F3 *o, W606V4f *v) {
+     W606V4f t, hit;
 diff --git a/src/obj/objslot.c b/src/obj/objslot.c
 index 54f814c3..c5347695 100644
 --- a/src/obj/objslot.c

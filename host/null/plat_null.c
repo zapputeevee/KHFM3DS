@@ -185,7 +185,7 @@ static struct { const void *at, *who; unsigned bytes; unsigned long frame; } cd_
 unsigned kh1_cd_held, kh1_cd_held_most; /* reads that waited for a figure, and the longest in vblanks */
 int kh1_cd_pose(const void *bones, unsigned bytes, const void *who) { /* a figure is posed from these; 0: a read goes there, not now */
     const unsigned a = (unsigned)bones, k = (a >> 4 ^ a >> 11) & (POSED - 1);
-    if (cd_busy && a < (unsigned)cd_buf + cd_n * 2048u && a + bytes > (unsigned)cd_buf) return 0;
+    if (cd_busy && a < (unsigned)cd_buf + cd_n * 2048u && a + bytes > (unsigned)cd_buf && !getenv("KH1_N3DS_NOHOLD")) return 0;
     cd_posed[k].at = bones; cd_posed[k].who = who; cd_posed[k].bytes = bytes; cd_posed[k].frame = kh1_host_frame();
     return 1;
 }
@@ -199,7 +199,10 @@ static int cd_lived_in(const void *buf, unsigned bytes) {
 static int cd_hold(unsigned lsn, unsigned sectors, const void *buf) {
     static unsigned of, said; static unsigned long since; static const void *to;
     const unsigned long now = kh1_host_frame();
+    static int off = -1; /* KH1_N3DS_NOHOLD=1: a test, as it was before */
     const int there = cd_lived_in(buf, sectors * 2048u);
+    if (off < 0) off = getenv("KH1_N3DS_NOHOLD") != NULL;
+    if (off) return 0;
     if (to != buf || of != lsn) { if (!there) return 0; to = buf; of = lsn; since = now; kh1_cd_held++; }
     if (there && now - since < READ_WAIT) return 1;
     if (now - since > kh1_cd_held_most) kh1_cd_held_most = (unsigned)(now - since);
