@@ -4729,6 +4729,34 @@ static int scan_pages(u32 psm, u32 bp, u32 bw, u32 w, u32 h, u32 bits, u32 *s, u
 #define TP_MAX 64
 static struct { u32 lo, hi, n; u16 pg[TP_MAX]; } tp[TP_KEYS];
 static u32 tp_ok[TP_KEYS / 32];
+/* 2027-01-01: the lists of the few textures over TP_MAX pages (the picture itself as a texture, 128 pages at 512 x 512:
+ * the Stealth Sneak's cloak asks for it at every strip).  Without one each question walked 4,096 blocks: 5.6 ms a picture
+ * of the graphics side in Clayton's fight.  The same order, so the same answer */
+#define TPB_KEYS 8
+static struct { u32 lo, hi, n; u16 pg[512]; } tpb[TPB_KEYS];
+static u32 tpb_next;
+static const u16 *tex_pages_big(u32 lo, u32 hi, u32 psm, u32 bwid, u32 bhgt) {
+    u32 k, seen[512 / 32], x, y, p, m = 0;
+    for (k = 0; k < TPB_KEYS; k++)
+        if (tpb[k].n && tpb[k].lo == lo && tpb[k].hi == hi) return tpb[k].pg;
+    k = tpb_next++ % TPB_KEYS;
+    memset(seen, 0, sizeof seen);
+    for (y = 0; y < 1u << ((lo >> 30 | hi << 2) & 15); y += bhgt)
+        for (x = 0; x < 1u << (lo >> 26 & 15); x += bwid) {
+            p = page_at(psm, lo & 0x3FFF, lo >> 14 & 63, x, y);
+            if (p > 511) { /* (no page of the memory: the walk answers) */
+                tpb[k].n = 0;
+                return 0;
+            }
+            if (seen[p >> 5] >> (p & 31) & 1) continue;
+            seen[p >> 5] |= 1u << (p & 31);
+            tpb[k].pg[m++] = (u16)p;
+        }
+    tpb[k].lo = lo;
+    tpb[k].hi = hi;
+    tpb[k].n = m;
+    return tpb[k].pg;
+}
 u32 kh1_gsmem_tp_built, kh1_gsmem_tb_built; /* 0.0.37: page and block lists made (the log's: a list's key taken over) */
 
 /* the list for TEX0 (lo, hi), made the first time: 0 for a texture over TP_MAX pages (the walk then) */
@@ -4738,7 +4766,7 @@ static const u16 *tex_pages(u32 lo, u32 hi, u32 psm, u32 bwid, u32 bhgt, u32 *n)
     k = (lo * 2654435761u ^ hi * 0x85EBCA6Bu) >> 22 & (TP_KEYS - 1);
     if (tp_ok[k >> 5] >> (k & 31) & 1 && tp[k].lo == lo && tp[k].hi == hi) {
         *n = tp[k].n;
-        return tp[k].n <= TP_MAX ? tp[k].pg : 0;
+        return tp[k].n <= TP_MAX ? tp[k].pg : tex_pages_big(lo, hi, psm, bwid, bhgt);
     }
     memset(seen, 0, sizeof seen);
     for (y = 0; y < 1u << ((lo >> 30 | hi << 2) & 15); y += bhgt)
@@ -4755,7 +4783,7 @@ static const u16 *tex_pages(u32 lo, u32 hi, u32 psm, u32 bwid, u32 bhgt, u32 *n)
     tp_ok[k >> 5] |= 1u << (k & 31);
     kh1_gsmem_tp_built++;
     *n = m;
-    return m <= TP_MAX ? tp[k].pg : 0;
+    return m <= TP_MAX ? tp[k].pg : tex_pages_big(lo, hi, psm, bwid, bhgt);
 }
 
 /* 2026-11-03: the 256-byte blocks (blk_ver's numbers) TEX0 (lo, hi)'s texels lie in, a list made the first time; 0

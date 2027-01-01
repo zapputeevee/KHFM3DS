@@ -656,8 +656,29 @@ void kh1_dma_odd_tex0(u32 reg, u32 lo, u32 hi) {
     printf("\n");
 }
 #endif
+#ifdef KH1_N3DS
+/* 2027-01-01: a distortion model's triangle (gsregs.c kh1_gs_tri_same): a packet of a tag, TEX0 (true colour), ALPHA and CLAMP by A+D and three [ST, RGBAQ,
+ * XYZF2]; and one that repeats the registers of t, the packet right before (KH1_N3DS_TRIRUN: 1 the default, 0 each the whole way) */
+int kh1_gs_tri_same(const u32 *q, int ask);
+u32 kh1_dma_tri_n[2]; /* such packets, those taken so */
+static int tri_packet(const u32 *q) {
+    const u32 psm = q[4] >> 20 & 63;
+    return q[0] == 0x8001 && q[1] == 0xC02DC000u && q[2] == 0x12412EEEu && q[3] == 0x4124 && q[6] == 6 && q[10] == 0x42 && q[14] == 8 && (psm < 3 || psm == 10);
+}
+static int tri_alike(const u32 *t, const u32 *q) {
+    u32 i, x = 0;
+    for (i = 4; i < 16; i++) x |= t[i] ^ q[i];
+    return !x;
+}
+#endif
 static void gif_block(GifStream *g, const u32 *q, u32 n) {
     u32 i;
+#ifdef KH1_N3DS
+    static int tri_on = -1;
+    const u32 *tr = 0; /* (the last such packet of this block) */
+    int tr_ask = 2; /* (the next that ask for the texture's target: two, as one that went the whole way may have drawn nothing, its corners marked so) */
+    if (tri_on < 0) { const char *e = getenv("KH1_N3DS_TRIRUN"); tri_on = e ? atoi(e) : 1; }
+#endif
     if (!n) return;
 #ifdef KH1_N3DS
     gb_q = q; gb_n = n; gb_ref = (u32)blk_by_ref;
@@ -665,6 +686,23 @@ static void gif_block(GifStream *g, const u32 *q, u32 n) {
     g->blocks++;
     if (g->left) g->mid++;
     for (i = 0; i < n; i++, q += 4) {
+#ifdef KH1_N3DS
+        if (ppp_bulk && q[1] == 0xC02DC000u && !g->left && n - i >= 13 && tri_on && !gs_keep && !pp_on && t0_log <= 0 && tri_packet(q)) {
+            kh1_dma_tri_n[0]++;
+            if (tr && q == tr + 13 * 4 && tri_alike(tr, q) && kh1_gs_tri_same(q + 16, tr_ask > 0)) {
+                kh1_dma_tri_n[1]++;
+                tr = q;
+                tr_ask -= tr_ask > 0;
+                g->packets++; g->eop++;
+                cs->tags++; cs->ad += 3; cs->pk += 9;
+                i += 12;
+                q += 12 * 4;
+                continue;
+            }
+            tr = q;
+            tr_ask = 2;
+        }
+#endif
         if (!g->left && n - i >= 2 && q[1] == KH1_NP_TAG1) { /* (pppnat: a native packet, above) */
             u32 m = kh1_np_at(q, n - i);
             if (m) {

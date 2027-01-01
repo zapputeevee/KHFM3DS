@@ -148,7 +148,7 @@ static void say(int row, const char *fmt, ...) {
     gfxFlushBuffers();
 }
 
-#define BUILD "Beta 2 (build 56)" /* on the lower screen, and the log's first line */
+#define BUILD "Beta 2 (build 57)" /* on the lower screen, and the log's first line */
 static void texts(void) { /* the text screen, but for its numbers */
     say(2, " Kingdom Hearts Final Mix 3D\x1b[3;1H " BUILD);
     say(10, " A attack / confirm    B jump / back");
@@ -837,12 +837,15 @@ static void frail(unsigned long frame) {
     }
 }
 /* KH1_N3DS_ONEHIT=vblank: a test's: from there the first real hit that lands on an enemy is his last, by the game's own way from there on: his fall, what
- * his script makes of it, the scene after it */
+ * his script makes of it, the scene after it.  KH1_N3DS_ONEHITTO=n: only until the world's story counter is at n (Clayton's fight: 83, its second part) */
+extern int kh1_story_at;
 int kh1_test_hit(void *actor, int v) {
     static unsigned long from = 1;
+    static int to = -1;
     const u8 *a = actor, *st = *(u8 *const *)(a + 0x6c), *info = *(u8 *const *)(a + 0x130);
     if (from == 1) from = getenv("KH1_N3DS_ONEHIT") ? strtoul(getenv("KH1_N3DS_ONEHIT"), NULL, 10) : 0;
-    if (!from || now_frame < from || !st || !info || *(const u16 *)(info + 0x4c) < 10) return v;
+    if (to < 0) to = getenv("KH1_N3DS_ONEHITTO") ? atoi(getenv("KH1_N3DS_ONEHITTO")) : 0;
+    if (!from || now_frame < from || !st || !info || *(const u16 *)(info + 0x4c) < 10 || (to && kh1_story_at >= to)) return v;
     if (hit_of()) { printf("kh1-test: frame %lu: kind %u, %ld of %ld: a hit of %d counts %d\n", now_frame, *(const u16 *)(info + 0x4c), *(const s32 *)(st + 0x3c), *(const s32 *)(st + 0x40), -v, hit_of()); return -hit_of(); }
     if (*(const s32 *)(st + 0x3c) <= 0) return v;
     printf("kh1-test: frame %lu: kind %u, %ld of %ld: a hit of %d is his last\n", now_frame, *(const u16 *)(info + 0x4c), *(const s32 *)(st + 0x3c), *(const s32 *)(st + 0x40), -v);
@@ -1202,6 +1205,12 @@ static void sampled(void) {
         static u32 was[7];
         const u32 now[7] = { kh1_dma_grec_n[0], kh1_dma_grec_n[1], kh1_dma_grec_n[2], kh1_pipes_gr_runs, kh1_pipes_gr_prims, kh1_gs_spr_calls, 0 };
         { extern u32 kh1_low_n; static u32 low; if (kh1_low_n != low) printf("kh1-n3ds: the scripts asked %lu times for somebody who is not there\n", low = kh1_low_n); }
+        { /* (the distortion models' triangles, and what the PS2 programs beside the usual ones hand over, in all so far) */
+            extern u32 kh1_dma_tri_n[2], kh1_vu1_ndr_qw[21];
+            printf("kh1-n3ds: distortion triangles %lu, %lu of them the quick way; qwords by program: P5 %lu P6 %lu P7 %lu P8 %lu P16 %lu P19 %lu P20 %lu\n", (unsigned long)kh1_dma_tri_n[0],
+                   (unsigned long)kh1_dma_tri_n[1], (unsigned long)kh1_vu1_ndr_qw[5], (unsigned long)kh1_vu1_ndr_qw[6], (unsigned long)kh1_vu1_ndr_qw[7], (unsigned long)kh1_vu1_ndr_qw[8],
+                   (unsigned long)kh1_vu1_ndr_qw[16], (unsigned long)kh1_vu1_ndr_qw[19], (unsigned long)kh1_vu1_ndr_qw[20]);
+        }
         printf("kh1-n3ds: the 2D's packets: blocks %lu, qwords %lu, steps %lu, runs %lu, shapes %lu, sprites %lu\n", now[0] - was[0], now[1] - was[1], now[2] - was[2], now[3] - was[3], now[4] - was[4], now[5] - was[5]);
         memcpy(was, now, sizeof was);
     }

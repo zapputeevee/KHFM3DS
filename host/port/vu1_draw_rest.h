@@ -627,6 +627,14 @@ static u32 cloak_rgba(u32 rgba) {
     return kh1_vu1_cloakalpha ? (rgba & 0xFFFFFFu) | ((rgba >> 24) * 128 + 127) / 255 << 24 : rgba;
 }
 #define R1920(o) mem[(top + (o)) & (DATA_QW - 1)] /* (the run's qword o in VU memory) */
+/* 2027-01-01: the matrices of nd_mat as numbers, made once as each is loaded (a vertex made all sixteen again: 5.7 ms a
+ * picture of the game side in Clayton's fight); the z row is not needed (S, T and Q only) */
+static f32 ndr_19m[KH1_NAT_MATS][4][4];
+static void ndr_19num(u32 i) {
+    u32 k, j;
+    for (k = 0; k < 4; k++)
+        for (j = 0; j < 4; j++) ndr_19m[i][k][j] = fin(nd_mat[i][k][j]);
+}
 static u32 ndr_1920_build(u32 num, u32 (*ob)[4], u32 *nrec_o, s32 *last) {
     u32 o = 0, rq = 2, nrec = 0, nmat = 0, k, drop = 0;
     s32 cur[3] = { -1, -1, -1 };
@@ -639,6 +647,7 @@ static u32 ndr_1920_build(u32 num, u32 (*ob)[4], u32 *nrec_o, s32 *last) {
             u32 sl = (h[2] & 0xFFFF) == 0 ? 0 : (h[2] & 0xFFFF) == 1 ? 1 : 2;
             if (nmat == KH1_NAT_MATS) return 0;
             for (k = 0; k < 4; k++) memcpy(nd_mat[nmat][k], R1920(o + 1 + k), 16);
+            ndr_19num(nmat);
             cur[sl] = last[sl] = (s32)nmat++;
             o += 8;
             continue;
@@ -656,18 +665,21 @@ static u32 ndr_1920_build(u32 num, u32 (*ob)[4], u32 *nrec_o, s32 *last) {
         o += 2;
         for (j = 0; j < nv; j++, o += 3) {
             const u32 *n = R1920(o), *p = R1920(o + 1);
-            u32 sl = (n[3] & 0xFFFF) == 0 ? 0 : (n[3] & 0xFFFF) == 1 ? 1 : 2, bad = 0, i;
-            const u32 (*m)[4];
-            f32 x = fin(p[0]), y = fin(p[1]), z = fin(p[2]), w = fin(p[3]), c[4], q, sx, sy, st, tt;
+            u32 sl = (n[3] & 0xFFFF) == 0 ? 0 : (n[3] & 0xFFFF) == 1 ? 1 : 2, bad = 0;
+            const f32 (*m)[4];
+            f32 x = fin(p[0]), y = fin(p[1]), z = fin(p[2]), c[4], q, sx, sy, st, tt;
             if (cur[sl] < 0) { /* the slot's matrix as the registers hold it now */
                 if (nmat == KH1_NAT_MATS) return 0;
                 for (k = 0; k < 4; k++) memcpy(nd_mat[nmat][k], vf[base[sl] + k], 16);
+                ndr_19num(nmat);
                 cur[sl] = (s32)nmat++;
             }
             if (p[3] != 0x3F800000u) return 0; /* (w 1, as P18's: the shader's) */
-            m = (const u32 (*)[4])nd_mat[cur[sl]];
-            for (i = 0; i < 4; i++) /* MULAX / MADDAY / MADDAZ / MADDW */
-                c[i] = ((fin(m[0][i]) * x + fin(m[1][i]) * y) + fin(m[2][i]) * z) + fin(m[3][i]) * w;
+            m = (const f32 (*)[4])ndr_19m[cur[sl]];
+            /* MULAX / MADDAY / MADDAZ / MADDW, w being 1 */
+            c[0] = ((m[0][0] * x + m[1][0] * y) + m[2][0] * z) + m[3][0];
+            c[1] = ((m[0][1] * x + m[1][1] * y) + m[2][1] * z) + m[3][1];
+            c[3] = ((m[0][3] * x + m[1][3] * y) + m[2][3] * z) + m[3][3];
             if (num == 20 && !(c[3] - 1.0f >= 0.0f)) /* (P20: w < 1, the MAC sign of w - 1) */
                 bad = 1;
             else if (!(c[3] > 0.0f) || c[3] - c[3] != 0.0f)
@@ -842,6 +854,7 @@ static u32 ndr_build(u32 num, u32 (*ob)[4], u32 *tw, s32 *last) {
     }
     return n;
 }
+u32 kh1_vu1_ndr_qw[21]; /* (the log's) qwords handed over by program */
 /* 1 when program num's run (pc its entry or idle PC) was handed over */
 static int nd_rest(u32 num, u32 pc, int prog) {
     u32 (*ob)[4], n, tw = 0, k;
@@ -876,6 +889,7 @@ static int nd_rest(u32 num, u32 pc, int prog) {
         return 0;
     }
     nd_give(ob, n);
+    kh1_vu1_ndr_qw[num] += n;
     if (num == 6) mem[48][1] = tw; /* P6 keeps P0's template */
     if (num == 16)
         for (k = 0; k < 3; k++) /* the slots (matrix and lights) as the program's loads leave them */

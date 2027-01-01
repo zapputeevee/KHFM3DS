@@ -1139,6 +1139,151 @@ index 96837f57..e04f9faf 100644
          func_00132260(e, h, func_001559a8(h));
          break;
      }
+diff --git a/src/ppp/kemdl.nostrict.c b/src/ppp/kemdl.nostrict.c
+index e58a3102..2e7832ae 100644
+--- a/src/ppp/kemdl.nostrict.c
++++ b/src/ppp/kemdl.nostrict.c
+@@ -380,6 +380,89 @@ void func_001aa750(u8 *, s32, s32, s32);
+ #define D_00615E60 (*(DttPad *(*)) &D_00615E60)
+ #define D_00615E64 ((DttSys *) D_00615E64)
+ #define D_00616224 (*(u8 **)&D_00616224)
++#ifdef KH1_N3DS
++/* 2027-01-01: one triangle of pppKeMdlDttDraw as the VU0 code below works it out (the same operations in the same order on the same words, tested bit
++ * for bit), without the chip's registers and the flags of every command, which nobody asks for but three times: 4.6 ms a picture of Clayton's fight.
++ * 0: a corner is not in front of the eye or off the GS's plane, nothing is sent */
++typedef struct {
++    f32 m1[4][4], a[4], b[4], sx, sy, k, ox, oy, col[4], w15;
++    s32 flag, use, rd;
++} DttN;
++static __inline__ s32 dtt_out(f32 r) { return (s32)PlatVu0Bits(r) <= 0; } /* (zero, or the sign: the flags asked for) */
++static s32 dtt_tri(const DttN *n, const DttPrim *pr, const s16 *verts, const DttBuf *buf, f32 (*cache)[4], u8 *pkt, s32 *zo) {
++    f32 V[3][4], Q[3][3], zm;
++    s32 i, k;
++    for (i = 0; i < 3; i++) {
++        const s16 *p = &verts[pr->v[i] * 3];
++        const f32 x = (f32)p[0], y = (f32)p[1], z = (f32)p[2];
++        f32 *v = V[i], *q = Q[i], w, d;
++        v[0] = ((n->m1[3][0] + 0.0f) + n->m1[0][0] * x) + n->m1[1][0] * y;
++        v[1] = ((n->m1[3][1] + 0.0f) + n->m1[0][1] * x) + n->m1[1][1] * y;
++        v[2] = ((n->m1[3][2] + 0.0f) + n->m1[0][2] * x) + n->m1[1][2] * y;
++        v[0] = v[0] + n->m1[2][0] * z;
++        v[1] = v[1] + n->m1[2][1] * z;
++        v[2] = v[2] + n->m1[2][2] * z;
++        q[0] = n->a[0] * v[0] + n->b[0] * v[2];
++        q[1] = n->a[1] * v[1] + n->b[1] * v[2];
++        q[2] = (n->a[2] + 0.0f) + n->b[2] * v[2];
++        w = (n->a[3] + 0.0f) + n->b[3] * v[2];
++        d = 1.0f / w;
++        v[3] = n->a[3] + d;
++        q[0] = q[0] * d;
++        q[1] = q[1] * d;
++        q[2] = q[2] * d;
++        if (dtt_out(w - 1.0f) | dtt_out(q[0] - 0.0f) | dtt_out(q[1] - 0.0f) | dtt_out(4096.0f - q[0]) | dtt_out(4096.0f - q[1])) return 0;
++    }
++    __builtin_memcpy(pkt + 16, buf, 32);
++    __builtin_memcpy(pkt + 48, (const u8 *)buf + 48, 16);
++    __builtin_memcpy(pkt + 64, (const u8 *)buf + 80, 16);
++    for (i = 0; i < 3; i++, pkt += 48) {
++        const f32 *v = V[i], *q = Q[i];
++        const u8 *c = pr->col + i * 4;
++        s32 *o = (s32 *)(pkt + 80);
++        f32 dx = v[0] - n->m1[3][0], dy = v[1] - n->m1[3][1], dz = v[2] - n->m1[3][2], d, tx, ty, tz, w15 = n->w15, sq;
++        for (k = 0; k < 4; k++) o[4 + k] = PlatVu0Ftoi0((f32)c[k] * n->col[k] * 1.0f);
++        sq = PlatVu0Sqrt((dx * dx + dy * dy) + dz * dz);
++        o[8] = PlatVu0Ftoi0(q[0] * 16.0f);
++        o[9] = PlatVu0Ftoi0(q[1] * 16.0f);
++        o[10] = PlatVu0Ftoi0(q[2] * 16.0f);
++        o[11] = 0;
++        d = 1.0f / (0.0f + sq);
++        tx = dx * d;
++        ty = dy * d;
++        tz = dz * d;
++        if (n->flag) {
++            tx = tx * tz;
++            ty = ty * tz;
++        }
++        tx = ((tx * n->sx) * v[3] + q[0]) - n->ox;
++        ty = ((ty * n->sy) * v[3] + q[1]) - n->oy;
++        tx = tx * n->k;
++        ty = ty * n->k;
++        if (n->use) {
++            if (n->rd) {
++                tx = cache[i][0];
++                ty = cache[i][1];
++                w15 = cache[i][3];
++            } else {
++                cache[i][0] = tx;
++                cache[i][1] = ty;
++                cache[i][2] = 1.0f;
++                cache[i][3] = w15;
++            }
++        }
++        tz = 0.0f + v[3];
++        ((f32 *)o)[0] = tx * tz;
++        ((f32 *)o)[1] = ty * tz;
++        ((f32 *)o)[2] = tz;
++        ((f32 *)o)[3] = w15;
++    }
++    zm = 0.0f + Q[1][2] < 0.0f + Q[0][2] ? 0.0f + Q[1][2] : 0.0f + Q[0][2];
++    zm = 0.0f + Q[2][2] < zm ? 0.0f + Q[2][2] : zm;
++    *zo = PlatVu0Ftoi0(zm * 16.0f);
++    return 1;
++}
++#endif
+ /* 0018f268 pppKeMdlDttDraw: MATCH (hand/nostrict). From w11's 47w draft: nostrict load/store order is source order (stack stores vs pointer loads alias), so buf->test before buf->test_a, r = w.scissor before buf->clamp_a, flag = w.flag before buf->cache, then-block use, cache, rd, and w.pkt stored after w.colA (pkt's shorter life lets id win v1). */
+ void pppKeMdlDttDraw(void *obj, DttKey *key, PppEntry *e) {
+     DttWork w;
+@@ -552,6 +635,42 @@ void pppKeMdlDttDraw(void *obj, DttKey *key, PppEntry *e) {
+         }
+ #endif
+     }
++#ifdef KH1_N3DS
++    {
++        DttN n3;
++        s32 i3, j3, z3;
++        __builtin_memcpy(n3.m1, w.mtx1, 64);
++        n3.a[0] = ((const f32 *)w.mtx0)[0];
++        n3.a[1] = ((const f32 *)w.mtx0)[5];
++        n3.a[2] = ((const f32 *)w.mtx0)[14];
++        n3.a[3] = ((const f32 *)w.mtx0)[15];
++        __builtin_memcpy(n3.b, (const f32 *)w.mtx0 + 8, 16);
++        n3.sx = n3.a[0] * w.scale;
++        n3.sy = n3.a[1] * w.scale;
++        n3.k = 0.0f + 1.0f / 1024.0f;
++        n3.ox = (f32)buf->ox / 16.0f;
++        n3.oy = (f32)buf->oy / 16.0f;
++        __builtin_memcpy(n3.col, w.colA, 16);
++        n3.w15 = PlatVu0.vf[15][3];
++        n3.flag = flag;
++        n3.use = use;
++        n3.rd = rd;
++        do {
++            pr = (DttPrim *) (g + 1);
++            j3 = g->n;
++            if (g->type != 0)
++                break;
++            g = (DttGroup *) (pr + j3);
++            for (i3 = 0; i3 < j3; i3++, pr++) {
++                if (dtt_tri(&n3, pr, verts, buf, (f32 (*)[4])(buf->cache), pkt, &z3)) {
++                    func_001aa750(pkt, 14, z3 / 0x3000, 0);
++                    pkt += 224;
++                }
++                buf->cache += 48;
++            }
++        } while ((s8) g->type != -1);
++    }
++#else
+     do {
+         pr = (DttPrim *) (g + 1);
+         n = g->n;
+@@ -1002,6 +1121,7 @@ void pppKeMdlDttDraw(void *obj, DttKey *key, PppEntry *e) {
+             buf->cache += 48;
+         }
+     } while ((s8) g->type != -1);
++#endif
+     w.pkt = pkt;
+     w.cache = buf->cache;
+     func_001aa9d0(224);
 diff --git a/src/ppp/ryjmb.nostrict.c b/src/ppp/ryjmb.nostrict.c
 index 2b474741..6e09493c 100644
 --- a/src/ppp/ryjmb.nostrict.c
@@ -1430,20 +1575,21 @@ index 0abe4989..cf6ae8f6 100644
      m[0][1] = 0;
      m[0][3] = 0;
 diff --git a/src/vm/script_vm.c b/src/vm/script_vm.c
-index b77b460f..4c39057d 100644
+index b77b460f..31ff3ccd 100644
 --- a/src/vm/script_vm.c
 +++ b/src/vm/script_vm.c
-@@ -388,9 +388,22 @@ s32 func_001c13b8(VmRec *v, s32 i) {
+@@ -388,9 +388,23 @@ s32 func_001c13b8(VmRec *v, s32 i) {
  }
  
  /* op 13: pop into s8 variable `idx` */
 +#ifdef KH1_N3DS
 +/* tests (2026-12-31): the story's counters, one of each world (2816 to 2832 of the scripts' byte variables).  KH1_N3DS_STORY=2830=80,..: they are set so as the
 + * room of KH1_HOST_SET is first asked for (src/game/progress.c), and every step a script takes with them goes to the log */
-+int kh1_story_told;
++int kh1_story_told, kh1_story_at; /* (_at: the last of them a script set) */
 +static void kh1_story_tell(VmRec *v, s32 idx) {
 +    extern int printf(const char *, ...);
 +    extern unsigned long kh1_host_frame(void);
++    if (kh1_story_told && idx >= 2816 && idx <= 2832) kh1_story_at = (int)v->stk[v->sp];
 +    if (kh1_story_told && idx >= 2816 && idx <= 2832) printf("kh1-test: frame %lu: the story's counter %d: %d\n", kh1_host_frame(), (int)idx, (int)v->stk[v->sp]);
 +}
 +#else
@@ -1456,7 +1602,7 @@ index b77b460f..4c39057d 100644
      if (idx < 0x800) {
          a[idx] = func_001c0bf0(v->stk[v->sp], 2);
          v->sp--;
-@@ -430,6 +443,15 @@ s32 func_001c13e8(VmRec *v, s32 idx) {
+@@ -430,6 +444,15 @@ s32 func_001c13e8(VmRec *v, s32 idx) {
      return 2;
  }
  

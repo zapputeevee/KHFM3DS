@@ -1025,6 +1025,53 @@ void kh1_gs_packed_stq_xyzf(const u32 *q, u32 n) {
     }
 }
 
+#ifdef KH1_N3DS
+/* 2027-01-01: one TRIANGLE of a packet whose tag and registers (TEX0 of no palette, ALPHA, CLAMP) are the packet's before, word for word (the distortion
+ * models', src/ppp/kemdl.nostrict.c: a packet a triangle, hundreds a picture in Clayton's fight): q its three [ST, RGBAQ, XYZF2].  What the whole way leaves:
+ * those writes change nothing but that the draw state is looked at again (set's relook), then gs_kick's steps for the three, the state found once.  ask: a
+ * texture with no target is asked for as the whole way does each time: until one of the packets has drawn (which may mark the texture's pages) and one more
+ * has asked; from then on each draw marks the same ones.  0: the whole way */
+int kh1_gs_tri_same(const u32 *q, int ask) {
+    const u32 p = gs_prim();
+    u32 i;
+    KH1GsDraw *k;
+    const KH1GsContext *c;
+    if ((p & 7) != 3 || cur >= DRAWS || draws[cur].prim != p || view_moved || ck || kh1_gs_regprov || ((q[11] | q[23] | q[35]) >> 15 & 1)) return 0;
+    nsv = 0;
+    k = &draws[cur];
+    relook = ask;
+    gs_find(p);
+    c = &gs.ctx[p >> 9 & 1];
+    for (i = 0; i < 3; i++, q += 12) {
+        const u32 xy = gs_xs((q[8] & 0xFFFF) | (q[9] & 0xFFFF) << 16);
+        const s32 x = (s32)(xy & 0xFFFF) - (s32)(c->xyoffset.lo & 0xFFFF), y = (s32)(xy >> 16) - (s32)(c->xyoffset.hi & 0xFFFF);
+        if (x < k->x0) k->x0 = x;
+        if (x > k->x1) k->x1 = x;
+        if (y < k->y0) k->y0 = y;
+        if (y > k->y1) k->y1 = y;
+        vq[i].xy = xy;
+        vq[i].z = q[10] >> 4 & 0xFFFFFF;
+        vq[i].f = q[11] >> 4 & 0xFF;
+        vq[i].uv = gs.uv.lo;
+        vq[i].rgba = (q[4] & 0xFF) | (q[5] & 0xFF) << 8 | (q[6] & 0xFF) << 16 | (q[7] & 0xFF) << 24;
+        vq[i].q = q[2];
+        vq[i].s = q[0];
+        vq[i].t = q[1];
+    }
+    gs.st.lo = vq[2].s;
+    gs.st.hi = vq[2].t;
+    gs.rgbaq.lo = vq[2].rgba;
+    gs.rgbaq.hi = gs_q = vq[2].q;
+    gs.nvert = 3;
+    k->kicks += 3;
+    g_hook(p, vq, 3, cur);
+    k->draws++;
+    g_draw(c);
+    gs.nvert = 0;
+    return 1;
+}
+#endif
+
 /* 2026-12-31: PACKED [RGBAQ, XYZF2] pairs (no ST: the registers' own, and the Q the last ST or tag left): the same vertices as [ST, RGBAQ, XYZF2] with the ST
  * that is there already written again, which changes nothing, so a strip of them goes in one pass too (gs_strip) */
 void kh1_gs_packed_rgba_xyzf(const u32 *q, u32 n) {
