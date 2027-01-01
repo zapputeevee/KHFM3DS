@@ -1,5 +1,6 @@
 // title.swift OUTDIR: the title's lower screen, drawn for this port (nothing in it is taken from a picture of the game): F0.png .. F7.png, the emblem
 // floating up and its glow growing, and ASK.png, F0 with its prompt.  Then: python3 pack.py ../../../host/n3ds/title_pics.h OUTDIR/ASK.png OUTDIR/F0.png .. OUTDIR/F7.png
+// title.swift OUTDIR PICTURE.png: with that picture (its white left out) in place of the drawn heart and crown, for a title.bin on your own card (pack.py OUT.bin ..)
 // title.swift OUTDIR crown: crown.rgba alone, 64 x 64, for the HOME Menu banner (banner.py)
 import AppKit
 let out = CommandLine.arguments[1], W = 320, H = 240
@@ -34,7 +35,8 @@ func text(_ s: String, _ font: String, _ size: CGFloat, _ cx: CGFloat, _ y: CGFl
     let f = NSFont(name: font, size: size) ?? NSFont.boldSystemFont(ofSize: size), a = NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c, .kern: kern]), w = a.size().width - kern
     NSGraphicsContext.saveGraphicsState(); let t = NSAffineTransform(); t.translateX(by: cx - w / 2, yBy: y + a.size().height); t.scaleX(by: 1, yBy: -1); t.concat(); a.draw(at: .zero); NSGraphicsContext.restoreGraphicsState()
 }
-if CommandLine.arguments.count > 2 {
+let own = CommandLine.arguments.count > 2 && CommandLine.arguments[2] != "crown" ? NSImage(contentsOfFile: CommandLine.arguments[2]) : nil
+if CommandLine.arguments.count > 2 && own == nil {
     let r = sheet(64, 64) { crown(32, 61, 54, 58) }
     try! Data(bytes: r.bitmapData!, count: 64 * 64 * 4).write(to: URL(fileURLWithPath: out + "/crown.rgba")); try! r.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: out + "/crown.png")); exit(0)
 }
@@ -45,9 +47,14 @@ func frame(_ step: Int, _ ask: Bool) -> NSBitmapImageRep { sheet(W, H) {
         let m = (i &* 2654435761 ^ (i &* 40503) >> 3) & 0xFFFFFF, a = CGFloat((m >> 5) % 320), b = CGFloat((m >> 13) % 200), r = CGFloat(i % 3 + 1) * 0.32; if abs(a - cx) < 62 && b > 24 && b < 168 { continue }
         col(0xBFE4FF, 0.18 + 0.1 * CGFloat(i % 4)).setFill(); NSBezierPath(ovalIn: NSRect(x: a - r, y: b - r, width: 2 * r, height: 2 * r)).fill() }
     NSGradient(colors: [col(0x3FB8FF, 0.2 + 0.2 * k), col(0x3FB8FF, 0)])!.draw(fromCenter: P(cx, cy), radius: 0, toCenter: P(cx, cy), radius: 56, options: [])
+    if let p = own {
+        let t = NSAffineTransform(); NSGraphicsContext.saveGraphicsState(); t.translateX(by: 0, yBy: 2 * 84 - 2 * up); t.scaleX(by: 1, yBy: -1); t.concat()
+        p.draw(in: NSRect(x: cx - 52.6, y: 84 - up - 65, width: 105.2, height: 130), from: .zero, operation: .sourceOver, fraction: 1); NSGraphicsContext.restoreGraphicsState()
+    } else {
     let h = heart(cx, cy, 36); NSGradient(colors: [col(0x62C4FF), col(0x1668D8), col(0x04246E)])!.draw(in: h, angle: 90); h.lineWidth = 2.4; col(0xB8E4FF, 0.9).setStroke(); h.stroke()
     let i = heart(cx, cy, 27); i.lineWidth = 1.1; col(0x9AD6FF, 0.55).setStroke(); i.stroke()
     crown(cx, cy - 24, 34, 24)
+    }
     text("KINGDOM HEARTS", "Optima-Bold", 17, cx, 152, col(0xD3DAE8), 3.2)
     text("FINAL MIX  3D", "Optima-Bold", 10, cx, 173, col(0xD8AE3E), 2.6)
     text("An unofficial fan port", "Optima-Regular", 8.5, cx, 190, col(0x7F93B4), 0.5)

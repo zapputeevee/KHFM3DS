@@ -127,6 +127,20 @@ static u32 mdl_block(u32 size, void *out, const Mdl25 *md) {
     } \
 }
 #define D_0055C698 (*(Gl25 (*)) &D_0055C698)
+#ifdef KH1_N3DS
+/* 2027-01-01: a figure whose model is no model any more (another file written over it: seen in a test that had a room begin with companions the story has sent
+ * away): its count of parts would take the loop below through the whole memory.  Told of, and not drawn */
+static __attribute__((noinline, cold)) int mdl_bad(const Obj25 *o, const Hd25 *h, const Mdl25 *m0) {
+    extern int printf(const char *, ...); extern unsigned long kh1_host_frame(void); extern void kh1_n3ds_whose(const void *);
+    static u32 told;
+    if (told++ < 40) {
+        printf("kh1-mdl: picture %lu: figure at %p, its file's head at %p (%p %x %p %x): the model at %p has %d bones and %d parts: not drawn\n", kh1_host_frame(), (const void *)o, (const void *)h,
+               (const void *)h->x0, h->x4, (const void *)h->x8, h->xc, (const void *)m0, m0 ? m0->n : -1, m0 ? m0->xc : -1);
+        kh1_n3ds_whose(o);
+    }
+    return 1;
+}
+#endif
 static DObj25 *mdldraw_neon(Obj25 *o, M25 m, Prm25 *p, void *arg) {
     M25 mt;
     Pt25 pt;
@@ -150,6 +164,9 @@ static DObj25 *mdldraw_neon(Obj25 *o, M25 m, Prm25 *p, void *arg) {
         s32 k;
         if ((p->x0 & 1) && h->x8) m0 = h->x8;
         else m0 = h->x0;
+#ifdef KH1_N3DS
+        if (((u32)m0 & 3) || !m0 || (u32)m0->xc > 1024u || (u32)(u16)m0->n > 2048u) { mdl_bad(o, h, m0); return 0; }
+#endif
         cnt = 0;
         for (k = 0; k < m0->xc; k++) {
             if (!(p->x28 & (1 << m0->parts[k].p.b1))) cnt++;

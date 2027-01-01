@@ -7,6 +7,7 @@
 #include <3ds.h>
 #include <malloc.h>
 #include <stdarg.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -147,7 +148,7 @@ static void say(int row, const char *fmt, ...) {
     gfxFlushBuffers();
 }
 
-#define BUILD "Beta 1 (build 53)" /* on the lower screen, and the log's first line */
+#define BUILD "Beta 1 (build 54)" /* on the lower screen, and the log's first line */
 static void texts(void) { /* the text screen, but for its numbers */
     say(2, " Kingdom Hearts Final Mix 3D\x1b[3;1H " BUILD);
     say(10, " A attack / confirm    B jump / back");
@@ -736,13 +737,79 @@ void func_00157a30(void *, int, int);
 static void tireless(void) { /* KH1_N3DS_TIRELESS=vblank: a test's: from there he does not fall */
     u8 *st = kh1_player_now ? *(u8 **)(kh1_player_now + 0x6c) : NULL;
     if (st && *(s32 *)(st + 0x40) > 0 && *(s32 *)(st + 0x40) < 1000 && *(s32 *)(st + 0x3c) > 0) *(s32 *)(st + 0x3c) = *(s32 *)(st + 0x40) = 900; /* (more than any one hit takes) */
+    for (unsigned i = 1; i < 3; i++) { /* nor do his friends, and they do not run out of magic (Ursula's cauldron is stunned by theirs) */
+        u8 *f = (&kh1_player_now)[i], *fs = f ? *(u8 **)(f + 0x6c) : NULL;
+        if (!fs || *(s32 *)(fs + 0x40) <= 0 || *(s32 *)(fs + 0x3c) <= 0) continue;
+        if (*(s32 *)(fs + 0x40) < 1000) *(s32 *)(fs + 0x3c) = *(s32 *)(fs + 0x40) = 900;
+        if (*(s32 *)(fs + 0x44) < *(s32 *)(fs + 0x48)) *(s32 *)(fs + 0x44) = *(s32 *)(fs + 0x48);
+    }
+}
+static int hit_of(void) { /* KH1_N3DS_HITOF=n: each hit takes n (a boss whose parts have their own life in his own program and fall one by one: Oogie's Manor) */
+    static int of = -1;
+    if (of < 0) of = getenv("KH1_N3DS_HITOF") ? atoi(getenv("KH1_N3DS_HITOF")) : 0;
+    return of;
+}
+static const u8 *foe(void) { /* (the tests') who is fought: a boss before the others, the strongest first; NULL: nobody */
+    const u8 *best = NULL;
+    s32 most = 0;
+    for (unsigned i = 0; i < 64; i++) {
+        const u8 *a = D_002C64A0 + i * 0x4B0, *st, *info;
+        u64 fl;
+        memcpy(&fl, a + 0x370, 8);
+        if ((fl & 0x300000000ull) != 0x100000000ull || (fl >> 37 & 3) != 2) continue;
+        st = *(u8 *const *)(a + 0x6c); info = *(u8 *const *)(a + 0x130);
+        if (!st || !info || (*(const u32 *)a & 0x200) || *(const u16 *)(info + 0x4c) < 10 || (*(const s32 *)(st + 0x3c) <= 0 && !hit_of())) continue;
+        if (*(const s32 *)(st + 0x40) > most) { most = *(const s32 *)(st + 0x40); best = a; }
+    }
+    return best;
+}
+/* whose skeleton is this (mdl.c's, plat_null.c's word of a broken model): its place among the characters, what kind it is, its marks */
+void kh1_n3ds_whose(const void *o) {
+    unsigned i, k, n = 0;
+    for (i = 0; i < 96u; i++) {
+        const u32 *a = (const u32 *)(const void *)(D_002C64A0 + i * 0x4B0);
+        const u8 *info = (const u8 *)a[0x130 / 4], *st = (const u8 *)a[0x6C / 4];
+        for (k = 0; k < (0x4B0u / 4) && a[k] != (u32)o && (u32)&a[k] != (u32)o; k++) ;
+        if (k == (0x4B0u / 4)) continue;
+        n++;
+        printf("kh1-whose: %p is character %u's (at %x): kind %d, flags %08lx, marks %08lx%08lx, life %ld, at %.0f %.0f %.0f\n", o, i, k * 4, info ? (int)*(const u16 *)(info + 0x4C) : -1, (unsigned long)a[0],
+               (unsigned long)a[0x374 / 4], (unsigned long)a[0x370 / 4], st ? (long)*(const s32 *)(st + 0x3C) : -1L, (double)((const float *)a)[4], (double)((const float *)a)[5], (double)((const float *)a)[6]);
+    }
+    if (!n) printf("kh1-whose: %p is no character's\n", o);
 }
 static void frail(unsigned long frame) {
     static u32 last[64];
     if (!kh1_player_now) return;
     tireless();
     { extern s32 D_0037A378; if (D_0037A378) return; } /* (not in a scene: a boss who is still being shown does not hear it) */ /* (and he does not fall himself) */
-    if (getenv("KH1_N3DS_ONEHIT") && frame % 300) return; /* (then only: beside the boss, now and then) */
+    if (getenv("KH1_N3DS_ONEHIT")) { /* (then only: beside him, now and then) */
+        extern void kh1_n3ds_beside(const float *);
+        static int near = -1;
+        const u8 *a;
+        if (near < 0) near = getenv("KH1_N3DS_FRAILNEAR") != NULL;
+        if (near && frame % 600 == 0 && !foe()) for (unsigned i = 0; i < 64; i++) { /* nobody to fight: who is there? */
+            const u8 *b = D_002C64A0 + i * 0x4B0, *st = *(u8 *const *)(b + 0x6c), *info = *(u8 *const *)(b + 0x130);
+            const float *q = (const float *)(b + 0x10);
+            u64 fl;
+            memcpy(&fl, b + 0x370, 8);
+            if (*(const u32 *)b && info) printf("kh1-test: frame %lu: figure %u: kind %u, flags %08lx, marks %08lx%08lx, %ld of %ld, at %.0f %.0f %.0f\n", frame, i, *(const u16 *)(info + 0x4c), *(const u32 *)b, (u32)(fl >> 32), (u32)fl, st ? *(const s32 *)(st + 0x3c) : -1, st ? *(const s32 *)(st + 0x40) : -1, (double)q[0], (double)q[1], (double)q[2]);
+        }
+        { /* nobody left for 5 s: back to where he stood when the fight began (the next ones come when he is there) */
+            extern void kh1_n3ds_back(int);
+            static unsigned long seen, back;
+            if (near && foe()) { if (!seen) kh1_n3ds_back(0); seen = frame; }
+            else if (near && seen && frame > seen + 300 && frame > back + 600) { back = frame; kh1_n3ds_back(1); printf("kh1-test: frame %lu: he is put back to where he began\n", frame); }
+        }
+        if (near && frame % 60 == 0 && (a = foe())) { /* by turns at his feet and where the lock-on aims (src/game/cmdmenu.c): of a giant no blow reaches the one from the other */
+            extern float func_0012ec88(s32, s32);
+            extern void kh1_n3ds_reach(const float *, float);
+            float v[4] __attribute__((aligned(16)));
+            const unsigned k = frame / 60 % 4;
+            if (!k) kh1_n3ds_beside((const float *)(a + 0x10));
+            else { func_0012ec88((s32)a, (s32)v); if (v[0] == v[0] && v[1] == v[1] && v[2] == v[2] && fabsf(v[0]) < 1e5f && fabsf(v[1]) < 1e5f && fabsf(v[2]) < 1e5f) kh1_n3ds_reach(v, k == 1 ? 60.0f : k == 2 ? 120.0f : 20.0f); }
+        }
+        return;
+    }
     if (frame % 20) return;
     for (unsigned i = 0; i < 64; i++) {
         u8 *a = D_002C64A0 + i * 0x4B0, *st, *info;
@@ -772,7 +839,9 @@ int kh1_test_hit(void *actor, int v) {
     static unsigned long from = 1;
     const u8 *a = actor, *st = *(u8 *const *)(a + 0x6c), *info = *(u8 *const *)(a + 0x130);
     if (from == 1) from = getenv("KH1_N3DS_ONEHIT") ? strtoul(getenv("KH1_N3DS_ONEHIT"), NULL, 10) : 0;
-    if (!from || now_frame < from || !st || !info || *(const u16 *)(info + 0x4c) < 10 || *(const s32 *)(st + 0x3c) <= 0) return v;
+    if (!from || now_frame < from || !st || !info || *(const u16 *)(info + 0x4c) < 10) return v;
+    if (hit_of()) { printf("kh1-test: frame %lu: kind %u, %ld of %ld: a hit of %d counts %d\n", now_frame, *(const u16 *)(info + 0x4c), *(const s32 *)(st + 0x3c), *(const s32 *)(st + 0x40), -v, hit_of()); return -hit_of(); }
+    if (*(const s32 *)(st + 0x3c) <= 0) return v;
     printf("kh1-test: frame %lu: kind %u, %ld of %ld: a hit of %d is his last\n", now_frame, *(const u16 *)(info + 0x4c), *(const s32 *)(st + 0x3c), *(const s32 *)(st + 0x40), -v);
     return -*(const s32 *)(st + 0x3c);
 }
@@ -781,6 +850,7 @@ volatile int kh1_snd_nowait; /* KH1_N3DS_SNDNOWAIT=vblank: until then a script d
 #include "mtxtest.h"
 void kh1_n3ds_frame(unsigned long frame) {
     now_frame = frame;
+    { extern void kh1_heap_look(unsigned long), kh1_slot_look(unsigned long); kh1_heap_look(frame); kh1_slot_look(frame); }
     if (frame == 30 && getenv("KH1_N3DS_MTXTEST")) mtx_test();
     nw_frame(frame);
     {
@@ -798,20 +868,40 @@ void kh1_n3ds_frame(unsigned long frame) {
         if (from == 1) from = getenv("KH1_N3DS_TIRELESS") ? strtoul(getenv("KH1_N3DS_TIRELESS"), NULL, 10) : 0;
         if (from && frame >= from) tireless();
     }
+    { /* KH1_N3DS_SCRIPT=vblank:number: a test's: the room's script of that number is started as a wire on the floor starts it (src/vm/script_vm.nostrict.c): what the player has to
+       * use something for, two lamps or a bell */
+        static unsigned long at = 1;
+        static int n;
+        extern s32 D_0037A378;
+        extern void func_001c4808(s32, s32);
+        if (at == 1) { const char *e = getenv("KH1_N3DS_SCRIPT"); char *c; at = e ? strtoul(e, &c, 10) : 0; n = e && *c == ':' ? atoi(c + 1) : 0; }
+        if (at && n && frame >= at && kh1_player_now && !D_0037A378) { printf("kh1-test: frame %lu: script %d is started\n", frame, n); func_001c4808(0, n); at = 0; }
+    }
+    { /* KH1_N3DS_USE=vblank:id: a test's: the thing of that id is used, as by the player who stands before it and presses the button (func_001c48c8, kind 0); again each 60 until a scene begins */
+        static unsigned long at = 1;
+        static int id;
+        extern s32 D_0037A378;
+        extern void func_001c48c8(s32, u32, s32 *);
+        if (at == 1) { const char *e = getenv("KH1_N3DS_USE"); char *c; at = e ? strtoul(e, &c, 10) : 0; id = e && *c == ':' ? atoi(c + 1) : 0; }
+        if (at && id && frame >= at && kh1_player_now) {
+            if (D_0037A378) at = 0;
+            else if ((frame - at) % 60 == 0) { printf("kh1-test: frame %lu: %08x is used\n", frame, (unsigned)id); func_001c48c8(id, 0, NULL); }
+        }
+    }
     { /* KH1_N3DS_TOPOINTS=1: to each place the room's script measures his distance to (sceneskip.c), one each 150 vblanks, until a scene begins; again after 20 s without one */
         static int on = -1;
         static unsigned long quiet;
         static int at;
-        extern s32 D_0037A378, kh1_test_point[24][2];
+        extern s32 D_0037A378, kh1_test_point[24][3];
         extern int kh1_test_npoint;
-        extern void kh1_n3ds_put_at(float, float);
+        extern void kh1_n3ds_put_at(float, float, float);
         if (on < 0) on = getenv("KH1_N3DS_TOPOINTS") != NULL;
         if (on && frame > 2850 && kh1_player_now) {
             if (D_0037A378) quiet = frame + 1200;
-            else if (frame >= quiet && frame % 150 == 0 && kh1_test_npoint) {
+            else if (frame >= quiet && frame % 150 == 0 && kh1_test_npoint && !foe()) {
                 const int i = at++ % kh1_test_npoint;
                 printf("kh1-test: frame %lu: he is taken to %d %d\n", frame, (int)kh1_test_point[i][0], (int)kh1_test_point[i][1]);
-                kh1_n3ds_put_at((float)kh1_test_point[i][0], (float)kh1_test_point[i][1]);
+                kh1_n3ds_put_at((float)kh1_test_point[i][0], (float)kh1_test_point[i][1], (float)kh1_test_point[i][2]);
             }
         }
     }

@@ -825,7 +825,7 @@ unsigned long kh1_scene_signal; /* a test's (KH1_N3DS_BOSSDEAD=vblank): from the
 /* KH1_N3DS_LIBLOG=1, a test's: each different question a script asks of the library in a room, once: "K(the stack's last three) = its new top".  Which of the
  * story's flags decide whether a scene begins */
 static s32 lib_asked(VmRec *vm, s32 k);
-s32 kh1_test_point[24][2];
+s32 kh1_test_point[24][3]; /* x, z, and the floor of a trigger box (99999: not known) */
 int kh1_test_npoint;
 static s32 test_point_room;
 static s32 lib_call(VmRec *vm, s32 k) {
@@ -836,14 +836,15 @@ static s32 lib_call(VmRec *vm, s32 k) {
     static int n;
     s32 a[3], r;
     int i, sp = vm->sp;
-    if (on < 0) on = (getenv("KH1_N3DS_LIBLOG") != 0) | (getenv("KH1_N3DS_TOPOINTS") != 0) << 1;
+    static int boxes; /* KH1_N3DS_TOPOINTS=2: the boxes alone */
+    if (on < 0) { const char *e = getenv("KH1_N3DS_TOPOINTS"); on = (getenv("KH1_N3DS_LIBLOG") != 0) | (e != 0) << 1; boxes = e && *e == '2'; }
     if (!on) return lib_asked(vm, k);
     if (on & 2) { /* KH1_N3DS_TOPOINTS=1: the places a script measures his distance to (419: x, z, his x, his z), for main.c to take him there */
         if (test_point_room != D_002BC128 * 100 + D_002BC130) { test_point_room = D_002BC128 * 100 + D_002BC130; kh1_test_npoint = 0; }
-        if (k == 419 && sp >= 3 && sp < 33) {
-            const s32 x = (s32)vm->stk[sp - 3], z = (s32)vm->stk[sp - 2];
+        if (((k == 419 && sp >= 3 && !boxes) || (k == 382 && sp >= 6)) && sp < 33) { /* (382: a box that starts something as he steps in: id, centre, size) */
+            const s32 x = (s32)vm->stk[k == 382 ? sp - 5 : sp - 3], z = (s32)vm->stk[k == 382 ? sp - 3 : sp - 2], floor = k == 382 ? (s32)vm->stk[sp - 4] + (s32)vm->stk[sp - 1] / 2 : 99999;
             for (i = 0; i < kh1_test_npoint && !(kh1_test_point[i][0] == x && kh1_test_point[i][1] == z); i++) ;
-            if (i == kh1_test_npoint && i < 24) { kh1_test_point[i][0] = x; kh1_test_point[i][1] = z; kh1_test_npoint++; printf("kh1-test: frame %lu: the script of room %d measures to %d %d\n", kh1_host_frame(), (int)test_point_room, (int)x, (int)z); }
+            if (i == kh1_test_npoint && i < 24) { kh1_test_point[i][0] = x; kh1_test_point[i][1] = z; kh1_test_point[i][2] = floor; kh1_test_npoint++; printf("kh1-test: frame %lu: the script of room %d measures to %d %d\n", kh1_host_frame(), (int)test_point_room, (int)x, (int)z); }
         }
         if (!(on & 1)) return lib_asked(vm, k);
     }

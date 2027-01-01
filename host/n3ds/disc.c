@@ -4,6 +4,7 @@
 #include <3ds.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "n3ds.h"
 
 static LightEvent asked;
@@ -23,6 +24,20 @@ int kh1_n3ds_card_left; /* who was left behind last */
 static __thread unsigned mine;
 static void (*volatile asked_for)(void);
 extern int kh1_cd_image_again(void);
+
+/* when a file was last written, in seconds since 1970 by the console's own clock, 0 when it does not say (stat() tells no times here) */
+long long kh1_n3ds_mtime(const char *path) {
+    static const char *test; /* KH1_N3DS_NEWEST=03: a test's: the emulator has no dates */
+    static int asked, said;
+    const char *s = strrchr(path, '/');
+    u64 t = 0;
+    bool ok;
+    if (!asked) { asked = 1; test = getenv("KH1_N3DS_NEWEST"); }
+    ok = archive_getmtime(path, &t) == 0;
+    if (test && s && s - path > 2) t = 1767225600u + (strncmp(s - 2, test, 2) ? 0 : 86400);
+    if (said < 12) { said++; printf("kh1-mc: %s: written %llu%s\n", path, (unsigned long long)t, ok ? "" : " (no date)"); }
+    return ok || test ? (long long)t : 0;
+}
 
 void kh1_n3ds_card(int who) { /* CARD_...: its turn; 0: done */
     if (!who) {

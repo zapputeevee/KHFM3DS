@@ -225,6 +225,36 @@ static int ard_lost(const void *p, s32 size) {
     memcpy(h, p, sizeof h);
     return h[0] == 6 && h[5] == size && h[6] > size && h[7] > size;
 }
+#ifdef KH1_N3DS
+/* 2027-01-01: the two scripts from the player's own disc, so that no file on the card is needed: he06.ard (the Coliseum's other arena) has them one behind the
+ * other, set 4, parts 6 and 7, and lies on the disc unpacked */
+static int foot_from_disc(u8 *to) {
+    extern void *kh1_cd_image_reader_open(void);
+    extern int kh1_cd_image_reader_read(void *r, u32 lsn, u32 n, void *to);
+    extern void kh1_cd_image_reader_close(void *r);
+    const u32 *e = (const u32 *)func_00120190((s32)"he06.ard"); /* the disc's index: hash, flags (1: packed), place, size */
+    u8 *b;
+    void *r;
+    s32 h[12], at;
+    int ok = 0;
+    if (!e || (e[1] & 1) || !(b = malloc(2048 * 25))) return 0;
+    if ((r = kh1_cd_image_reader_open())) {
+        if (kh1_cd_image_reader_read(r, e[2], 1, b)) {
+            memcpy(&at, b + 4 * (7 + 4), 4);
+            if (at > 0 && (u32)at + 64 < e[3] && kh1_cd_image_reader_read(r, e[2] + ((u32)at >> 11), 2, b)) {
+                memcpy(h, b + (at & 2047), sizeof h);
+                if (h[0] >= 7 && h[7] - h[6] == FOOT && h[8] - h[7] == FOOT && h[6] > 0 && (u32)at + (u32)h[8] <= e[3]) {
+                    at += h[6];
+                    if (kh1_cd_image_reader_read(r, e[2] + ((u32)at >> 11), 25, b)) { memcpy(to, b + (at & 2047), FOOT * 2); ok = 1; }
+                }
+            }
+        }
+        kh1_cd_image_reader_close(r);
+    }
+    free(b);
+    return ok;
+}
+#endif
 static void ard_mend(u8 *al, s32 size) {
     s32 *e = (s32 *)(void *)al, at = (size + 63) & ~63;
     int ok = 0;
@@ -238,11 +268,12 @@ static void ard_mend(u8 *al, s32 size) {
         fclose(f);
     }
     kh1_n3ds_card(0);
+    if (!ok && (ok = foot_from_disc(al + at))) printf("kh1-host: ardalign: the two scripts are taken from he06.ard on the disc\n");
 #endif
     e[5] = at;
     e[6] = ok ? at + FOOT : at;
     e[7] = ok ? at + FOOT * 2 : at;
-    printf("kh1-host: ardalign: two scripts are missing from this set (%d bytes): %s\n", (int)size, ok ? "put back" : "NO he03fix.bin, left out");
+    printf("kh1-host: ardalign: two scripts are missing from this set (%d bytes): %s\n", (int)size, ok ? "put back" : "not to be had, left out");
 }
 void *PlatArdAlign(void *p, s32 size, const void *key) {
     static struct { const void *key; u8 *raw, *al; s32 cap; } slot[ARD_SLOTS];

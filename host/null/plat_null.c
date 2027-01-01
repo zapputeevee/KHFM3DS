@@ -172,7 +172,46 @@ int PlatCdSync(int mode) {
 #else
 int PlatCdSync(int mode) { return 0; }
 #endif
+#ifdef KH1_N3DS
+/* 2027-01-01: a room's file is read to where a figure of the room before may still be posed for a picture or two (Captain Hook's deck, the World of Chaos:
+ * two vblanks each).  The PS2's drive needs a tenth of a second and more before the first sector comes; the card's are there at once, and a figure posed from
+ * half of each file can have any number of bones, written far past its own.  So a read to where the bones of a figure lie that was posed just now is not
+ * begun yet (libcdvd's answer while the drive is busy: the loader asks again), for READ_WAIT vblanks at the most, about what the drive took; and a figure is
+ * not posed from memory a read is going to (host/ovr/ik.c, host/ovr/motion.c). */
+#define POSED 128u /* (a power of 2) */
+#define POSED_LAST 5u
+#define READ_WAIT 20u
+static struct { const void *at, *who; unsigned bytes; unsigned long frame; } cd_posed[POSED];
+unsigned kh1_cd_held, kh1_cd_held_most; /* reads that waited for a figure, and the longest in vblanks */
+int kh1_cd_pose(const void *bones, unsigned bytes, const void *who) { /* a figure is posed from these; 0: a read goes there, not now */
+    const unsigned a = (unsigned)bones, k = (a >> 4 ^ a >> 11) & (POSED - 1);
+    if (cd_busy && a < (unsigned)cd_buf + cd_n * 2048u && a + bytes > (unsigned)cd_buf) return 0;
+    cd_posed[k].at = bones; cd_posed[k].who = who; cd_posed[k].bytes = bytes; cd_posed[k].frame = kh1_host_frame();
+    return 1;
+}
+static const void *cd_who;
+static int cd_lived_in(const void *buf, unsigned bytes) {
+    const unsigned a = (unsigned)buf; const unsigned long now = kh1_host_frame(); unsigned i;
+    for (i = 0; i < POSED; i++)
+        if (cd_posed[i].at && now - cd_posed[i].frame <= POSED_LAST && (unsigned)cd_posed[i].at < a + bytes && (unsigned)cd_posed[i].at + cd_posed[i].bytes > a) { cd_who = cd_posed[i].who; return 1; }
+    return 0;
+}
+static int cd_hold(unsigned lsn, unsigned sectors, const void *buf) {
+    static unsigned of, said; static unsigned long since; static const void *to;
+    const unsigned long now = kh1_host_frame();
+    const int there = cd_lived_in(buf, sectors * 2048u);
+    if (to != buf || of != lsn) { if (!there) return 0; to = buf; of = lsn; since = now; kh1_cd_held++; }
+    if (there && now - since < READ_WAIT) return 1;
+    if (now - since > kh1_cd_held_most) kh1_cd_held_most = (unsigned)(now - since);
+    if (said < 200) { said++; printf("kh1-host: a read (lsn %u, %u sectors) waited %lu vblanks for a figure at %p%s\n", lsn, sectors, now - since, buf, there ? ", which is still there" : ""); if (there) { extern void kh1_n3ds_whose(const void *); kh1_n3ds_whose(cd_who); } }
+    to = 0;
+    return 0;
+}
+#endif
 int PlatCdRead(unsigned int lsn, unsigned int sectors, void *buf, void *mode) {
+#ifdef KH1_N3DS
+    if (cd_hold(lsn, sectors, buf)) return 0;
+#endif
 #ifdef CD_ASYNC
     /* libcdvd's answer while the drive is busy: not started (the loader waits and asks again).  The drive is claimed
      * here, atomically, before anything else: discfile.c and cdqueue.c may ask from two game threads, and a plain

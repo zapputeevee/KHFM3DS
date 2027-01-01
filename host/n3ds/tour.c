@@ -181,8 +181,21 @@ static void place(P p) { /* (host/null/pad.c fx place: the position and its copi
 }
 /* a test's (main.c frail): he stands before that enemy */
 void kh1_n3ds_beside(const f32 *e) { P o = here(), p; f32 x = o.x - e[0], z = o.z - e[2], n = x * x + z * z; n = n > 1.0f ? 70.0f / __builtin_sqrtf(n) : 0.0f; p.x = e[0] + x * n; p.y = e[1] + 4.0f; p.z = e[2] + z * n; place(p); }
+/* a test's (main.c): 0: this place is kept, 1: he goes back to it */
+void kh1_n3ds_back(int go) { static P kept; if (go) place(kept); else kept = here(); }
+/* a test's (main.c): he is FAR from that point, as high as it lies less the reach of his arms (up is -y) */
+void kh1_n3ds_reach(const f32 *e, f32 far) {
+    P o = here(), p;
+    static const f32 DIR[8][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}, {0.7f, 0.7f}, {-0.7f, 0.7f}, {-0.7f, -0.7f}, {0.7f, -0.7f}};
+    static unsigned turn; /* (from another side each time: one side may be a wall) */
+    f32 x = o.x - e[0], z = o.z - e[2], n = x * x + z * z;
+    n = n > 1.0f ? far / __builtin_sqrtf(n) : 0.0f;
+    if (turn++ % 3) { x = DIR[turn & 7][0]; z = DIR[turn & 7][1]; n = far; }
+    p.x = e[0] + x * n; p.z = e[2] + z * n; p.y = e[1] + 60.0f;
+    place(p);
+}
 /* a test's (main.c): he is put down at X, Z, on the floor that is nearest to his own height there */
-void kh1_n3ds_put_at(f32 x, f32 z) {
+void kh1_n3ds_put_at(f32 x, f32 z, f32 floor) { /* floor: 99999 when it is not known */
     const P o = here();
     P p = o;
     f32 best = 1e30f;
@@ -192,6 +205,7 @@ void kh1_n3ds_put_at(f32 x, f32 z) {
         const f32 dx = v.x - x, dz = v.z - z, dy = v.y - o.y, d = dx * dx + dz * dz + dy * dy * 0.25f;
         if (d < best) { best = d; p.y = v.y; }
     }
+    if (floor < 99998.0f) p.y = floor;
     p.x = x; p.z = z; p.y -= 60.0f; /* (up is -y: he lands) */
     place(p);
 }

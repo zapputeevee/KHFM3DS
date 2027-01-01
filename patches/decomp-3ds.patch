@@ -144,7 +144,7 @@ index 45e4d31a..b426a7a7 100644
                  D_002BBDFC = fsave;
              }
 diff --git a/src/game/progress.c b/src/game/progress.c
-index 0c424545..dfce4c5b 100644
+index 0c424545..1da88061 100644
 --- a/src/game/progress.c
 +++ b/src/game/progress.c
 @@ -180,11 +180,21 @@ void func_001115e0(void) {
@@ -169,7 +169,7 @@ index 0c424545..dfce4c5b 100644
      if (arg0 != 0x14) {
          var_a3 = 0;
          var_a5 = 0;
-@@ -205,6 +215,15 @@ s8 func_00111660(s32 arg0, s32 arg1) {
+@@ -205,6 +215,29 @@ s8 func_00111660(s32 arg0, s32 arg1) {
      s32 var_a4;
      s8 *temp_v0;
  
@@ -179,7 +179,21 @@ index 0c424545..dfce4c5b 100644
 +        extern int sscanf(const char *, const char *, ...);
 +        static int asked;
 +        if (!asked) { const char *e = getenv("KH1_HOST_SET"); asked = 1; if (!e || sscanf(e, "%d,%d,%d", &test_w, &test_r, &test_k) != 3) test_w = -1; }
-+        if (test_w == arg0 && test_r == arg1) { test_seen = 1; return (s8)test_k; }
++        if (test_w == arg0 && test_r == arg1) {
++            if (!test_seen) { /* KH1_N3DS_STORY=counter=value,.. */
++                extern void kh1_story_set(int, int);
++                extern int kh1_story_told;
++                extern char *strchr(const char *, int);
++                const char *e = getenv("KH1_N3DS_STORY");
++                int i, v;
++                kh1_story_told = 1;
++                extern void func_0013c7d8(s32);
++                { const char *q = getenv("KH1_N3DS_PARTY"); extern void func_0013c840(s32); if (q && sscanf(q, "%d", &i) == 1) { if (i < 0) { func_0013c840(1); func_0013c840(2); } else { D_002BCB60->w158 |= 1 << i; func_0013c7d8(i); } } } /* (the world's companion: 3 Tarzan, 5 Aladdin, 6 Ariel, 7 Jack, 8 Peter, 9 the Beast; -1 Sora alone, as the script library's 270) */
++                for (; e && sscanf(e, "%d=%d", &i, &v) == 2; e = strchr(e, ',') ? strchr(e, ',') + 1 : 0) kh1_story_set(i, v);
++            }
++            test_seen = 1;
++            return (s8)test_k;
++        }
 +    }
 +#endif
      var_a2 = 0;
@@ -279,7 +293,7 @@ index a4eb6e19..8d998432 100644
                                 ((y * 16 + 0x7420) >> 4) - 0x740, func_00147808(func_001478c8(id)->x4));
  }
 diff --git a/src/io/discfile.c b/src/io/discfile.c
-index d3fe2d35..b4aae0bf 100644
+index d3fe2d35..b2fd4841 100644
 --- a/src/io/discfile.c
 +++ b/src/io/discfile.c
 @@ -42,6 +42,21 @@ void func_00120038(s32 *arg0) {
@@ -304,6 +318,23 @@ index d3fe2d35..b4aae0bf 100644
      s32 temp_v0;
      s32 var_a0;
      s32 var_a3;
+@@ -266,6 +281,16 @@ LoadTask *func_0011f090(void *, s32, s32 (*)(LoadTask *));
+ char *strcpy(char *, const char *);
+ s32 func_00120748(char *name, s32 buf, void (*cb)(void), s32 wait) {
+     s32 *cnt;
++#ifdef KH1_N3DS
++    { /* a test (KH1_N3DS_LIBLOG=1): what is asked for, where it goes, by whom */
++        extern char *getenv(const char *);
++        extern int printf(const char *, ...);
++        extern unsigned long kh1_host_frame(void);
++        static int on = -1;
++        if (on < 0) on = getenv("KH1_N3DS_LIBLOG") != 0;
++        if (on) printf("kh1-load: frame %lu: %s to %08x, by %08x\n", kh1_host_frame(), name, (unsigned)buf, (unsigned)__builtin_return_address(0));
++    }
++#endif
+     LoadTask *t = func_0011f090(D_004E49E8, 0, func_00120678);
+     cnt = &D_004E4520;
+     t->user = (*cnt)++;
 diff --git a/src/menu/partyrow.c b/src/menu/partyrow.c
 index 25e53531..beea9008 100644
 --- a/src/menu/partyrow.c
@@ -465,6 +496,22 @@ index 2c625636..14a38311 100644
  }
  #undef D_00573F10
  #undef func_001625c8
+diff --git a/src/model/mtxutil.nostrict.c b/src/model/mtxutil.nostrict.c
+index 21f27052..41d704fd 100644
+--- a/src/model/mtxutil.nostrict.c
++++ b/src/model/mtxutil.nostrict.c
+@@ -220,6 +220,11 @@ void func_00162d00(f32 *tgt, s32 flip, f32 (*m0)[4], f32 (*m1)[4], f32 *pole, f3
+     y = -(l2 * s) * dist;
+     x = (l1 + l2 * c) * dist;
+     dist = PlatSqrtf(x * x + y * y);
++#ifdef KH1_N3DS
++    /* 2027-01-01: both 0: two bones of no length, or two of the same with the goal at the first one's own place.  0 / 0 is no number here, which the PS2's
++     * processor does not have.  The way it comes from: straight on for a leg at its full length, a right angle for a folded one */
++    if (dist == 0.0f || dist != dist) { x = c < 0.0f ? 0.0f : 1.0f; y = c < 0.0f ? (flip ? 1.0f : -1.0f) : 0.0f; dist = 1.0f; }
++#endif
+     y = y / dist;
+     x = x / dist;
+     n[0][0] = x;
 diff --git a/src/obj/actor.nostrict.c b/src/obj/actor.nostrict.c
 index 1a2278cc..1a65ec74 100644
 --- a/src/obj/actor.nostrict.c
@@ -648,7 +695,7 @@ index 61e5adbe..2365d077 100644
              r = a->r + b->r;
          }
 diff --git a/src/obj/damage.nostrict.c b/src/obj/damage.nostrict.c
-index 107ca8ba..71027d9c 100644
+index 107ca8ba..8e45ddbf 100644
 --- a/src/obj/damage.nostrict.c
 +++ b/src/obj/damage.nostrict.c
 @@ -71,6 +71,9 @@ s32 func_001349d0(E19 *e, A19 *m) {
@@ -656,7 +703,7 @@ index 107ca8ba..71027d9c 100644
          break;
      }
 +#ifdef KH1_N3DS
-+    { extern int kh1_test_hit(void *actor, int v); if (v < 0) v = kh1_test_hit(e, v); } /* (host/n3ds/main.c: a test's) */
++    { extern int kh1_test_hit(void *actor, int v); if (v < 0) { const s32 w = kh1_test_hit(e, v); if (w != v) m->f8.w = -(v = w); } } /* (host/n3ds/main.c: a test's) */
 +#endif
      func_00141468(e, v);
      return e->f6c->f3c;
@@ -734,6 +781,35 @@ index 54f43bde..e84eb39e 100644
      if ((s32)(o->u160.bits >> 5) & 1) {
          o->s1d0 = o->s1e0;
          o->s1e0.a = 0;
+diff --git a/src/obj/objmotion.nostrict.c b/src/obj/objmotion.nostrict.c
+index 6aa79d4e..571e74df 100644
+--- a/src/obj/objmotion.nostrict.c
++++ b/src/obj/objmotion.nostrict.c
+@@ -197,6 +197,24 @@ void func_00130660(C01Obj3 *a, C01Mat m, s32 idx, f32 d, f32 e) {
+     C01Mat t;
+     f32 k = D_002BBDFC * o->f284;
+     s32 s = o->x1d4[idx];
++#ifdef KH1_N3DS
++    { /* a test (KH1_N3DS_LIBLOG=1): a figure whose model or motion is no longer what it was */
++        extern char *getenv(const char *);
++        extern int printf(const char *, ...);
++        extern unsigned long kh1_host_frame(void);
++        static int on = -1, told;
++        if (on < 0) on = getenv("KH1_N3DS_LIBLOG") != 0;
++        if (on && told < 60 && o->x15c) {
++            const s16 *h = **(s16 ***)o->x15c;
++            const u32 at = (u32)h;
++            if (at < 0x100000 || at >= 0x8000000 || h[0] <= 0 || h[0] > 400 || (s && ((u32)s < 0x100000 || (u32)s >= 0x8000000))) {
++                told++;
++                printf("kh1-test: frame %lu: figure %08x (id %08x, kind %u): its model at %08x has %d bones, motion %d at %08x\n", kh1_host_frame(), (u32)o, *(u32 *)((u8 *)o + 4),
++                       a->x130 ? a->x130->x4c : 0, at, at >= 0x100000 && at < 0x8000000 ? h[0] : -1, (int)idx, (u32)s);
++            }
++        }
++    }
++#endif
+     if (((s32)(o->flags >> 1) & 1) && k < e) {
+         if (0.0f < o->f170) {
+             func_00166248(m, o->x15c, s, d);
 diff --git a/src/obj/objmove.c b/src/obj/objmove.c
 index fe910482..36104495 100644
 --- a/src/obj/objmove.c
@@ -786,6 +862,51 @@ index 54f814c3..c5347695 100644
      if (k < 0) return 0;
      D_00550400[k].h.b.b3 = 0;
      o->x8 = D_00FE0000 + (k << 18);
+diff --git a/src/obj/objslot.nostrict.c b/src/obj/objslot.nostrict.c
+index 07fafbfb..0710cf09 100644
+--- a/src/obj/objslot.nostrict.c
++++ b/src/obj/objslot.nostrict.c
+@@ -105,3 +105,40 @@ s32 func_00155ef8(T155ef8 *a) {
+ }
+ #undef D_00550400
+ 
++
++#ifdef KH1_N3DS
++/* 2027-01-01, a test (KH1_N3DS_LIBLOG=1): every figure on the field whose place in memory holds another one's file by now, told once; and all of them as an event begins */
++extern u8 D_002C64A0_look[] __asm__("D_002C64A0");
++extern E550400_55ef8 D_00550400_look[] __asm__("D_00550400");
++void kh1_slot_look(unsigned long frame) {
++    extern char *getenv(const char *);
++    extern int printf(const char *, ...);
++    extern R14 *func_001320a8(s32);
++    extern s32 D_0037A378;
++    static int on = -1, told, was;
++    static u32 seen[64];
++    int i, all;
++    if (on < 0) on = getenv("KH1_N3DS_LIBLOG") != 0;
++    if (!on) return;
++    all = D_0037A378 && !was;
++    was = D_0037A378;
++    if (all) printf("kh1-slot: frame %lu: an event begins (%08x)\n", frame, (unsigned)D_0037A378);
++    for (i = 0; i < 64; i++) {
++        const u8 *a = D_002C64A0_look + i * 0x4B0;
++        const u64 fl = *(const u64 *)(a + 0x370);
++        const s32 id = *(const s32 *)(a + 4);
++        R14 *r;
++        int other;
++        if (!(fl & 0x100000000ull)) { seen[i] = 0; continue; }
++        r = func_001320a8(id);
++        if (!r || r->b55 < 0 || !r->x60) continue;
++        other = strcmp(D_00550400_look[r->b55].n1, r->x60) != 0;
++        if ((all || (other && seen[i] != (u32)id)) && told < 400) {
++            told++;
++            printf("kh1-slot: frame %lu: figure %d, id %08x, %s, place %d of %d, flags %08x %08x%08x%s%s\n", frame, i, (unsigned)id, r->x60, r->b55, r->b56, *(const unsigned *)a, (unsigned)(fl >> 32), (unsigned)fl,
++                   other ? ": its place holds " : "", other ? D_00550400_look[r->b55].n1 : "");
++        }
++        if (other) seen[i] = (u32)id;
++    }
++}
++#endif
 diff --git a/src/obj/objtask.nostrict.c b/src/obj/objtask.nostrict.c
 index a8a3fa3b..da084661 100644
 --- a/src/obj/objtask.nostrict.c
@@ -1023,20 +1144,67 @@ index aa4d060e..f9ffd2cc 100644
      q->regs4 = 1102;
      c = func_001edd88(0x80602020, x90);
 diff --git a/src/util/heap.c b/src/util/heap.c
-index 2987690f..216e7e8e 100644
+index 2987690f..12e9f3d8 100644
 --- a/src/util/heap.c
 +++ b/src/util/heap.c
-@@ -97,6 +97,9 @@ Block *func_00121de0(u32 addr) {
+@@ -97,11 +97,56 @@ Block *func_00121de0(u32 addr) {
  }
  
  /* func_00121e28 (from hand/text_00110000_h4.c). */
++#ifdef KH1_N3DS
++/* 2027-01-01, a test (KH1_N3DS_HEAPWATCH=1): who writes past the end of his block, and how full the heap gets.  Each block is 128 bytes longer, those hold a known byte; looked at
++ * each picture (host/n3ds/main.c), and who asked for the block is known */
++s32 kh1_heap_watch = -1;
++u32 kh1_heap_most, kh1_heap_blocks;
++static u32 watch_who[512];
++void kh1_heap_look(unsigned long frame) {
++    extern int printf(const char *, ...);
++    static u32 told;
++    Block *p;
++    u32 used = 0, n = 0, i;
++    if (kh1_heap_watch <= 0) return;
++    for (p = (Block *)D_004F45B0[0].next; p; p = (Block *)p->next) {
++        const u8 *e;
++        used += p->size; n++;
++        if (p->addr < 0x820000u - 0x820000u + 1 || p->size < 256) { if (told++ < 40) printf("kh1-heap: frame %lu: block %d: place %08x, %u bytes: not a block\n", frame, (int)(p - D_004F45B0), p->addr, p->size); break; }
++        if (!p->owner) continue; /* (given back, gone at the next ageing) */
++        e = (const u8 *)p->addr + p->size - 128;
++        for (i = 0; i < 128 && e[i] == 0xC5; i++) ;
++        if (i < 128) {
++            if (told++ < 40) printf("kh1-heap: frame %lu: block %d at %08x, %u bytes, asked for by %08x, owner %08x: written past its end from byte %u: %02x %02x %02x %02x\n", frame, (int)(p - D_004F45B0), p->addr,
++                                    p->size - 128, watch_who[p - D_004F45B0], p->owner, i, e[i], e[i < 127 ? i + 1 : i], e[i < 126 ? i + 2 : i], e[i < 125 ? i + 3 : i]);
++            __builtin_memset((void *)e, 0xC5, 128);
++        }
++    }
++    if (used > kh1_heap_most) kh1_heap_most = used;
++    if (n > kh1_heap_blocks) kh1_heap_blocks = n;
++    if (frame % 600 == 0) printf("kh1-heap: frame %lu: %u KiB of %u in %u blocks; the most so far %u KiB, %u blocks\n", frame, used >> 10, (u32)(D_009A0000 - (u8 *)D_004F45B0[0].addr) >> 10, n, kh1_heap_most >> 10, kh1_heap_blocks);
++}
++#endif
 +#ifndef KH1_PS2
 +s32 kh1_block_raw; /* port (2026-12-31): set by a caller that writes all of the next block itself (host/ovr/mdl.c): not zeroed first */
 +#endif
  u32 func_00121e28(u32 size, u32 *out) {
      Block *b, *p;
      size = (size + 127) & ~127;
-@@ -109,6 +112,20 @@ u32 func_00121e28(u32 size, u32 *out) {
++#ifdef KH1_N3DS
++    if (kh1_heap_watch < 0) { extern char *getenv(const char *); kh1_heap_watch = getenv("KH1_N3DS_HEAPWATCH") != 0; }
++    if (kh1_heap_watch) size += 128;
++#endif
+     b = func_00121d00();
+     p = func_00121d60(size);
++#ifdef KH1_N3DS
++    if (!b || !p) {
++        extern int printf(const char *, ...);
++        static u32 told;
++        if (told++ < 20) printf("kh1-heap: no room for %u bytes, asked for by %08x (%s)\n", size, (u32)__builtin_return_address(0), b ? "no gap so large" : "no block left");
++    }
++    if (kh1_heap_watch && b) watch_who[b - D_004F45B0] = (u32)__builtin_return_address(0);
++#endif
+     b->addr = p->addr + p->size;
+     if (out) *out = b->addr;
+     b->size = size;
+@@ -109,6 +154,23 @@ u32 func_00121e28(u32 size, u32 *out) {
      b->f0 = 0;
      b->next = p->next;
      p->next = (u32)b;
@@ -1053,6 +1221,9 @@ index 2987690f..216e7e8e 100644
 +        else if (kh1_block_raw) kh1_block_raw = 0;
 +        else __builtin_memset((void *)b->addr, 0, size);
 +    }
++#endif
++#ifdef KH1_N3DS
++    if (kh1_heap_watch) __builtin_memset((void *)(b->addr + size - 128), 0xC5, 128);
 +#endif
      return b->addr;
  }
@@ -1127,6 +1298,49 @@ index 0abe4989..cf6ae8f6 100644
      m[1][1] = l;
      m[0][1] = 0;
      m[0][3] = 0;
+diff --git a/src/vm/script_vm.c b/src/vm/script_vm.c
+index b77b460f..4c39057d 100644
+--- a/src/vm/script_vm.c
++++ b/src/vm/script_vm.c
+@@ -388,9 +388,22 @@ s32 func_001c13b8(VmRec *v, s32 i) {
+ }
+ 
+ /* op 13: pop into s8 variable `idx` */
++#ifdef KH1_N3DS
++/* tests (2026-12-31): the story's counters, one of each world (2816 to 2832 of the scripts' byte variables).  KH1_N3DS_STORY=2830=80,..: they are set so as the
++ * room of KH1_HOST_SET is first asked for (src/game/progress.c), and every step a script takes with them goes to the log */
++int kh1_story_told;
++static void kh1_story_tell(VmRec *v, s32 idx) {
++    extern int printf(const char *, ...);
++    extern unsigned long kh1_host_frame(void);
++    if (kh1_story_told && idx >= 2816 && idx <= 2832) printf("kh1-test: frame %lu: the story's counter %d: %d\n", kh1_host_frame(), (int)idx, (int)v->stk[v->sp]);
++}
++#else
++#define kh1_story_tell(v, idx)
++#endif
+ s32 func_001c13e8(VmRec *v, s32 idx) {
+     s8 *a = func_00232cc0(1);
+     s8 *b = func_00232cc0(2);
++    kh1_story_tell(v, idx);
+     if (idx < 0x800) {
+         a[idx] = func_001c0bf0(v->stk[v->sp], 2);
+         v->sp--;
+@@ -430,6 +443,15 @@ s32 func_001c13e8(VmRec *v, s32 idx) {
+     return 2;
+ }
+ 
++#ifdef KH1_N3DS
++void kh1_story_set(int idx, int value) {
++    static VmRec v;
++    v.sp = 0;
++    v.stk[0] = value;
++    if (idx >= 20000) { extern s32 func_001c1880(VmRec *, s32); func_001c1880(&v, idx); } /* (a bit variable) */
++    else func_001c13e8(&v, idx);
++}
++#endif
+ /* op 15: pop into s16 variable `a` */
+ s32 func_001c1628(VmRec *v, s32 a) {
+     u8 *p1 = func_00232cc0(1);
 diff --git a/src/vm/stackvm.nostrict.c b/src/vm/stackvm.nostrict.c
 index 9a2efd6b..4a3a21ad 100644
 --- a/src/vm/stackvm.nostrict.c

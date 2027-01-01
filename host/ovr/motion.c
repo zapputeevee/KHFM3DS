@@ -568,6 +568,10 @@ static const char *mo_diff(const MoSnap *a, const MoSnap *c, u32 *at) {
 #endif
 
 void func_001655e0(f32 (*pos)[4], MoMdl *o, f32 f, MoBits *b) {
+#ifdef KH1_N3DS
+    { extern int kh1_cd_pose(const void *what, unsigned bytes, const void *who); /* host/null/plat_null.c: its figure's file, or its motions', is being read over: the pose it has stays */
+      if (!kh1_cd_pose((const void *)(*o->p0)->x4, 48u * (u32)(*o->p0)->n, o) || (b && !kh1_cd_pose(b, sizeof *b, o))) return; }
+#endif
     if (!b) { /* no motion: the game's code (func_00163490's pose), nothing here to do in one piece */
         kh1c_func_001655e0(pos, o, f, b);
         return;

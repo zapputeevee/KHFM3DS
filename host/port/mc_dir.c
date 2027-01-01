@@ -490,7 +490,18 @@ int PlatMcGetDir(int port, int slot, const char *name, unsigned int mode, int ma
     for (i = 0; i < nde; i++) {
         strcpy(nm, MC_NAME(t, i)); /* mc_entry clears the entry first */
         snprintf(fp, sizeof fp, "%s/%s", dirp, nm);
-        if (stat(fp, &st) == 0) mc_entry(out + 64 * n++, nm, &st);
+        if (stat(fp, &st) == 0) {
+#ifdef KH1_N3DS
+            /* (the load menu opens on the save with the latest date, src/menu/loadmenu.c step 18; stat() tells none here, and a folder's would stay that of its first save) */
+            if (saves) {
+                extern long long kh1_n3ds_mtime(const char *path); /* host/n3ds/disc.c */
+                const size_t k = strlen(fp);
+                snprintf(fp + k, sizeof fp - k, "/system.bin");
+                st.st_mtime = (time_t)kh1_n3ds_mtime(fp);
+            }
+#endif
+            mc_entry(out + 64 * n++, nm, &st);
+        }
     }
     return done(n);
 }

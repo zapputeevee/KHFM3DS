@@ -62,6 +62,12 @@ cut=lambda f,b: b''.join(struct.pack('<%dH'%(b[2]-b[0]),*f[y*W+b[0]:y*W+b[2]]) f
 def step(f,b):  # only what is not the first's: 0 where it is (no pixel of the logo is black)
     v=[0 if f[y*W+x]==fr[0][y*W+x] else (f[y*W+x] or 1) for y in range(b[1],b[3]) for x in range(b[0],b[2])]; return struct.pack('<%dH'%len(v),*v)
 parts=[('title_whole',lz(struct.pack('<%dH'%(W*H),*fr[0])))]+[('title_step%d'%i,lz(step(f,logo))) for i,f in enumerate(fr) if i]+[('title_ask',lz(bytes(cover)))]
+if sys.argv[1].endswith('.bin'):  # for the card (title.c): its own picture in place of the program's
+    at=92; where=[]; body=b''
+    for _,b in parts: where.append(at+len(body)); body+=b
+    d=struct.pack('<12I',len(fr),logo[0],logo[1],logo[2]-logo[0],logo[3]-logo[1],ab[0],ab[1],ab[2]-ab[0],ab[3]-ab[1],*top[:3])+struct.pack('<9I',*where)+body; h=0
+    for c in d: h=(h*31+c)&0xffffffff
+    open(sys.argv[1],'wb').write(b'KHT1'+struct.pack('<I',h)+d); print('title.bin',len(d)+8); sys.exit()
 o=open(sys.argv[1],'w'); o.write('/* tools/n3ds/title/pack.py: made, not written */\nenum { TITLE_STEPS = %d, LOGO_X = %d, LOGO_Y = %d, LOGO_W = %d, LOGO_H = %d, ASK_X = %d, ASK_Y = %d, ASK_W = %d, ASK_H = %d, ASK_R = %d, ASK_G = %d, ASK_B = %d };\n'%(len(fr),logo[0],logo[1],logo[2]-logo[0],logo[3]-logo[1],ab[0],ab[1],ab[2]-ab[0],ab[3]-ab[1],*top))
 for n,b in parts: o.write('static const unsigned char %s[%d] = {%s};\n'%(n,len(b),','.join(map(str,b))))
 o.write('static const unsigned char *const title_step[] = {0,%s};\n'%','.join('title_step%d'%i for i in range(1,len(fr))))

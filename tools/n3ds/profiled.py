@@ -41,8 +41,15 @@ syms = subprocess.run([nm, "-A", "--defined-only"] + [os.path.join(OUT, n + ".o"
 altered = {l.split(":")[0] for l in syms.splitlines() if " kh1c_" in l}
 
 
+# (the files that go through a copy: made again from the file as it is now, or a change to one never reaches the program and nothing says so: build.py prepared)
+_t = open(os.path.join(ROOT, "tools", "n3ds", "build.py")).read()
+_b = {"__file__": os.path.join(ROOT, "tools", "n3ds", "build.py"), "__name__": "b"}
+exec(compile(_t[:_t.index('if __name__ == "__main__" and sys.argv[1:2]')], "build.py", "exec"), _b)
+
+
 def job(item):
     name, cmd = item
+    _b["prepared"](cmd)
     cmd = list(cmd)
     o = os.path.join(where, name + ".o")
     os.makedirs(os.path.dirname(o), exist_ok=True)

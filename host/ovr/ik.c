@@ -996,6 +996,8 @@ static __attribute__((noinline, cold)) void ik_count(const IkObj *o, const IkAni
 #endif
 void func_001636d0(IkObj *o, IkAnim *an) {
 #ifdef KH1_N3DS
+    { extern int kh1_cd_pose(const void *bones, unsigned bytes, const void *who); /* host/null/plat_null.c: its file is being read over: the pose it has stays */
+      if (!kh1_cd_pose((*o->mdl)->bones, sizeof(IkBone) * (u32)(*o->mdl)->n, o)) return; }
     if (ik_stat < 0) ik_stat = getenv("KH1_HOST_IKSTAT") ? atoi(getenv("KH1_HOST_IKSTAT")) : 0;
     if (ik_stat) ik_count(o, an);
 #endif
@@ -1035,12 +1037,12 @@ void func_001636d0(IkObj *o, IkAnim *an) {
     }
 #endif
 #ifdef KH1_N3DS
-    { /* the old way and the new one, on the console: the first 32 pictures of every 512 by the old, and what a bone takes by each (the log) */
+    { /* KH1_HOST_BONEFAST=compare: the old way and the new one, the first 32 pictures of every 512 by the old, and what a bone takes by each (the log); else the new one, always */
         extern unsigned long long svcGetSystemTick(void); extern unsigned long kh1_host_frame(void);
         static int asked;
         unsigned long long t0;
         int way;
-        if (!asked) { const char *e = getenv("KH1_HOST_BONEFAST"); asked = 1 + (e ? atoi(e) ? 1 : 2 : 0); }
+        if (!asked) { const char *e = getenv("KH1_HOST_BONEFAST"); asked = e ? *e == 'c' ? 1 : atoi(e) ? 2 : 3 : 2; }
         kh1_bone_fast = asked == 1 ? (kh1_host_frame() & 1023) >= 64 : asked == 2;
         way = kh1_bone_fast;
         t0 = svcGetSystemTick();
