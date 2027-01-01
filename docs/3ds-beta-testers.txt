@@ -1,4 +1,4 @@
-KINGDOM HEARTS FINAL MIX 3D - BETA 1 (build 55)
+KINGDOM HEARTS FINAL MIX 3D - BETA 2 (build 56)
 An unofficial fan port. Not made or approved by Disney or Square Enix.
 
 WHAT YOU NEED
@@ -23,14 +23,20 @@ GOOD TO KNOW
   that it could not save, and your old save stays.
 - The 3D effect is not used.
 
+NEW SINCE BETA 1 (build 53)
+- The game no longer stands still in the last fight, the World of Chaos. Please replace
+  Beta 1: who reaches the end with it can get stuck.
+- Sora runs when the Circle Pad points to a corner. He only walked. (A player reported
+  it on GitHub. Thank you!)
+- The party menu with a guest shows its background again and is no longer slow.
+- Olympus Coliseum, with the English patch: the Guard Armor's feet fight again.
+- Your saves stay. Install the new kh1-3ds.cia over the old one.
+
 WHAT IS NOT FINISHED
 - The aim is 30 pictures a second everywhere. Busy places can still dip below it:
   the First District with a fight in it, Kurt Zisa, and the last rooms of the
   End of the World.
 - Nobody has played it from start to finish on a console yet.
-- The party menu with a guest (the Beast, for one): the still picture behind the figures
-  is partly scrambled, and the menu runs below 30.
-- If you have an older beta: up to build 54 the game could stand still in the last fight.
 
 IF SOMETHING GOES WRONG
 1. Write down where you were and what you were doing.

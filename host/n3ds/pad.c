@@ -23,6 +23,15 @@ void kh1_sceneskip_pad_live(u8 *data, int live);
 extern int kh1_scene_pause;
 
 static int clamp(int v) { return v < -127 ? -127 : v > 127 ? 127 : v; }
+/* 2027-01-01, a player's report (issue 1: Sora walks when the Circle Pad points to a corner): the game takes 60 of 127 off each of the stick's two numbers
+ * before it asks how far it is pushed (src/pad/padread.c).  The DualShock's stick reaches nearly to both ends at once in a corner; the Circle Pad goes round in
+ * a circle, 0.71 of each there, of which the game was left with 0.62 of a full push.  So the circle is drawn out to the square: the longer of the two gets
+ * the whole way from the middle, straight on nothing changes */
+static void stick_out(int dx, int dy, u8 *x, u8 *y) {
+    const float ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy, m = ax > ay ? ax : ay, k = m > 0.0f ? __builtin_sqrtf(ax * ax + ay * ay) / m * (127.0f / 150.0f) : 0.0f;
+    *x = (u8)(128 + clamp((int)(dx * k)));
+    *y = (u8)(128 - clamp((int)(dy * k)));
+}
 
 int PlatDbcInit(void) { return 0; }
 int PlatPadInit(int mode) { (void)mode; return 0; }
@@ -181,8 +190,7 @@ int PlatPadRead(int socket, u8 *data) {
     data[0] = (u8)~b;
     data[1] = (u8)(~b >> 8);
     data[2] = data[3] = 128;
-    data[4] = (u8)(128 + clamp(c.dx * 127 / 150));
-    data[5] = (u8)(128 - clamp(c.dy * 127 / 150));
+    stick_out(c.dx, c.dy, &data[4], &data[5]);
     own_pad(data);
     return 6;
 }

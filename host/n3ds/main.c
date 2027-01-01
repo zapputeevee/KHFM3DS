@@ -148,7 +148,7 @@ static void say(int row, const char *fmt, ...) {
     gfxFlushBuffers();
 }
 
-#define BUILD "Beta 1 (build 55)" /* on the lower screen, and the log's first line */
+#define BUILD "Beta 2 (build 56)" /* on the lower screen, and the log's first line */
 static void texts(void) { /* the text screen, but for its numbers */
     say(2, " Kingdom Hearts Final Mix 3D\x1b[3;1H " BUILD);
     say(10, " A attack / confirm    B jump / back");
@@ -753,7 +753,7 @@ static const u8 *foe(void) { /* (the tests') who is fought: a boss before the ot
     const u8 *best = NULL;
     s32 most = 0;
     static int only = -1; /* KH1_N3DS_FOEKIND=kind: nobody but those (a boss no blow reaches stands before his parts) */
-    if (only < 0) only = getenv("KH1_N3DS_FOEKIND") ? atoi(getenv("KH1_N3DS_FOEKIND")) : 0;
+    if (only == -1) only = getenv("KH1_N3DS_FOEKIND") ? atoi(getenv("KH1_N3DS_FOEKIND")) : 0; /* (-2: none of those no blow reaches now) */
     for (unsigned i = 0; i < 64; i++) {
         const u8 *a = D_002C64A0 + i * 0x4B0, *st, *info;
         u64 fl;
@@ -761,7 +761,7 @@ static const u8 *foe(void) { /* (the tests') who is fought: a boss before the ot
         if ((fl & 0x300000000ull) != 0x100000000ull || (fl >> 37 & 3) != 2) continue;
         st = *(u8 *const *)(a + 0x6c); info = *(u8 *const *)(a + 0x130);
         if (!st || !info || (*(const u32 *)a & 0x200) || *(const u16 *)(info + 0x4c) < 10 || (*(const s32 *)(st + 0x3c) <= 0 && !hit_of())) continue;
-        if (only && *(const u16 *)(info + 0x4c) != only) continue;
+        if (only < -1 ? (*(const u32 *)a & 0x40) != 0 : only > 0 && *(const u16 *)(info + 0x4c) != only) continue;
         if (*(const s32 *)(st + 0x40) > most) { most = *(const s32 *)(st + 0x40); best = a; }
     }
     return best;

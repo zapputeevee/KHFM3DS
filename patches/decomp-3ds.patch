@@ -1186,6 +1186,31 @@ index 2b474741..6e09493c 100644
          p->dir[0] *= key->sc[0];
          p->dir[1] *= key->sc[1];
          p->dir[2] *= key->sc[2];
+diff --git a/src/screen/capture.c b/src/screen/capture.c
+index ce2b2686..164d2b13 100644
+--- a/src/screen/capture.c
++++ b/src/screen/capture.c
+@@ -257,6 +257,20 @@ void func_0010a470(void) {
+     PlatFlushCache(0);
+     PlatGsSyncPath(0, 0);
+     PlatGsExecLoadImage(&D_002BC1B0, D_002B6778);
++#ifdef KH1_N3DS
++    /* 2027-01-01: the party menu with a guest (the Beast): noise behind the figures, and 26 pictures a second.  The texture drawn from here is 256 lines high, the
++     * picture 192: the rest's pages were still marked as a target's the chip had drawn (the copy of the screen that was kept), so the whole was no texture to be
++     * kept but one read at the frame's end (host/n3ds/render.c loose_of), when a fourth figure's textures lie here.  An upload takes the mark off: the last
++     * line once more at the head of each row of pages below (64 x 32) */
++    {
++        GsImagePacket li;
++        s32 y;
++        for (y = 192; y < 256; y += 32) {
++            PlatGsSetDefLoadImage(&li, 0x3600, 4, 1, 0, y, 256, 1);
++            PlatGsExecLoadImage(&li, (u8 *)(*(void **)&D_002B6778) + 191 * 768);
++        }
++    }
++#endif
+ }
+ #undef D_002BC1B0
+ 
 diff --git a/src/sound/objse.nostrict.c b/src/sound/objse.nostrict.c
 index af140f33..ed8f8a28 100644
 --- a/src/sound/objse.nostrict.c
