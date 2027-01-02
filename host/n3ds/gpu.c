@@ -178,11 +178,12 @@ static void corners(const void *a, unsigned stride, unsigned parts, u32 order, c
 
 /* ---- a picture for each eye (2027-01-01).  Every 3D draw of the game has a clip z of 1 and the distance as its w, and what it places itself (sparks) has 1 over the
  * distance as its z.  So the shader's row for x, (1, 0, -E C, E), moves a thing by E (1 - C / distance): nothing at the distance C, E at the horizon, with no
- * instruction more.  The left eye's is sent, where it was is kept, and the right eye's list is a copy of it with the signs turned (queue.c).  The menus and
+ * instruction more.  C and E follow the scene (eye_fit).  The left eye's is sent, where it was is kept, and the right eye's list is a copy of it with the signs turned (queue.c).  The menus and
  * whatever asks for no depth stay on the screen */
 static bool eyes;            /* this picture is two */
 static bool short_now;
-static float eye_far, eye_at = 400.0f;
+static float eye_far, eye_at = 400.0f, eye_fixed;
+float gpu_eye_look[3];
 static int eye_deep = -1;    /* what the shader's row is now: 1 by depth, 0 flat, -1 as aim left it */
 static u32 *eye_word[4096];
 static unsigned eye_n;
@@ -761,6 +762,18 @@ static void flat_again(void) {
     if (now) printf("kh1-n3ds: picture %u: the display has its room again, %u pictures after; %lu KiB free\n", frame, frame - flat_missed, (unsigned long)(linearSpaceFree() >> 10));
 }
 
+/* A room's first picture makes all its textures at once, not yet compressed, and the display, drawn last, found 18 KiB: half a second without the command menu and
+ * the faces (Traverse Town, come to from another world; 2027-01-02).  So in a room's first three seconds the scene leaves it this much: one of the scene's that
+ * would take it is made smaller, as where there is no room at all, and made whole later on.  The smallest are always made */
+int gpu_flat_keep = 1536; /* KiB (768 left the faces out still, 2,560 made 37 of the scene's small for long); KH1_N3DS_FLATKEEP, a test: 0 as before */
+unsigned gpu_flat_kept;
+static bool leaves_room(bool flat, unsigned w, unsigned h, GPU_TEXCOLOR fmt) {
+    const u32 bytes = w * h * (fmt == GPU_RGBA8 ? 4u : 2u) * 4 / 3;
+    if (flat || !gpu_flat_keep || !dark_at || frame - dark_at >= 90 || bytes <= (22u << 10) || linearSpaceFree() >= bytes + ((u32)gpu_flat_keep << 10)) return true;
+    gpu_flat_kept++;
+    return false;
+}
+
 unsigned gpu_small_now(bool flat) { unsigned i, n = 0; for (i = 0; i < ntex; i++) n += tex[i].bytes && tex[i].small && !tex[i].flat == !flat && frame - tex[i].used < 4; return n; } /* (the log's) */
 
 /* between frames: textures of pictures that were replaced, then the longest unused past the budget */
@@ -890,6 +903,11 @@ static void unmade(const char *why, const Kf3Draw *d, int pal) {
     said[n].why = why; said[n++].tex = d->tex;
     printf("kh1-n3ds: picture %u: a texture not made: %s (source %d, %u x %u, form %u, palette %d, %u corners; %u textures, %lu KiB free; %u such draws so far)\n",
            frame, why, d->tex, s ? s->w : 0, s ? s->h : 0, s ? s->fmt : 0, pal, (unsigned)d->nv, ntex, (unsigned long)(linearSpaceFree() >> 10), all);
+    {
+        u32 k[2][2] = { { 0 } }, c[2] = { 0 };
+        for (i = 0; i < ntex; i++) if (tex[i].bytes && !tex[i].vram) { k[tex[i].flat][tex[i].used == frame] += tex[i].bytes; c[tex[i].flat] += tex[i].used == frame; }
+        printf("kh1-n3ds:   in main memory: the scene's %lu KiB in %lu of this picture and %lu KiB of others, the display's %lu in %lu and %lu\n", (unsigned long)(k[0][1] >> 10), (unsigned long)c[0], (unsigned long)(k[0][0] >> 10), (unsigned long)(k[1][1] >> 10), (unsigned long)c[1], (unsigned long)(k[1][0] >> 10));
+    }
 }
 static Tex *texture_(const Kf3Draw *d, int pal, const Vert *in) {
     static u32 lut[256];
@@ -1019,7 +1037,7 @@ static Tex *texture_(const Kf3Draw *d, int pal, const Vert *in) {
             if (raw) full = 1;
         }
         fmt = what & 1 ? GPU_RGB565 : what & 2 ? GPU_RGBA5551 : GPU_RGBA8;
-        while (!(x = gpu_mips && (!flat || lesser) ? C3D_TexInitMipmap(&t->t, (u16)w, (u16)h, fmt) : C3D_TexInit(&t->t, (u16)w, (u16)h, fmt)) && (make_room(flat) || flat_open(flat, w, h))) ;
+        while (!(x = !leaves_room(flat, w, h, fmt) ? false : gpu_mips && (!flat || lesser) ? C3D_TexInitMipmap(&t->t, (u16)w, (u16)h, fmt) : C3D_TexInit(&t->t, (u16)w, (u16)h, fmt)) && (make_room(flat) || flat_open(flat, w, h))) ;
         if (x) {
             const int form = what & 1 ? TM_565 : what & 2 ? TM_5551 : TM_RGBA8;
             if (indexed) tm_indexed(&shape, s->fmt == GPU_SRC_P4, lut, form, t->t.maxLevel + 1u, t->t.data, work);
@@ -1053,7 +1071,7 @@ static Tex *texture_(const Kf3Draw *d, int pal, const Vert *in) {
     }
     if (gpu_tex_drop && !flat && w * h > 128 * 128 && w > 8 && h > 8) { halve(work, w, h); w /= 2; h /= 2; }
     fmt = all >> 24 == 255 ? GPU_RGB565 : half ? GPU_RGBA5551 : GPU_RGBA8;
-    while (!(gpu_mips && (!flat || lesser) ? C3D_TexInitMipmap(&t->t, (u16)w, (u16)h, fmt) : C3D_TexInit(&t->t, (u16)w, (u16)h, fmt)))
+    while (!(!leaves_room(flat, w, h, fmt) ? false : gpu_mips && (!flat || lesser) ? C3D_TexInitMipmap(&t->t, (u16)w, (u16)h, fmt) : C3D_TexInit(&t->t, (u16)w, (u16)h, fmt)))
         if (!make_room(flat) && !flat_open(flat, w, h)) { /* no room at all: a smaller copy rather than none */
             if (!t->small) t->whole = w * h * (fmt == GPU_RGBA8 ? 4u : 2u) * 4 / 3 + 1024;
             t->small = true; t->ask = frame + 40;
@@ -1258,16 +1276,39 @@ static void last_keep(void) {
 
 /* the slider: none of it costs anything while it is down.  KH1_N3DS_STEREO=0..1, a test: as if it stood there; KH1_N3DS_STEREOAT=distance of what lies on the screen */
 extern void C3Di_DirtyUniforms(GPU_SHADER_TYPE type);
+/* What lies on the screen itself.  A fixed distance (400, Beta 3) left Sora and the room at nearly the same depth in play, and in a scene's close-up the faces
+ * came 30 dots and more out of the screen (issue 3, on a New 3DS XL).  So: half as far as what the camera looks at, the world a window's depth behind the glass;
+ * and never much behind the nearest character's nearest bone, whatever a scene's camera says it looks at.  It follows softly, and at once where the picture
+ * changes to another camera */
+static void eye_fit(void) {
+    static unsigned last;
+    const float look = gpu_eye_look[0], near_ = gpu_eye_look[1];
+    float want = look > 1 && look < 100000 ? look * 0.5f : 200;
+    if (near_ > 0 && near_ * 1.25f < want) want = near_ * 1.25f;
+    want = want < 24 ? 24 : want > 2400 ? 2400 : want;
+    if (eye_fixed > 0) eye_at = eye_fixed;
+    else if (gpu_eye_look[2] > 0 || frame - last > 2) eye_at = want;
+    else eye_at += (want - eye_at) * (want < eye_at ? 0.3f : 0.1f);
+    last = frame;
+    {   /* a test: KH1_N3DS_EYELOG=1 */
+        static int say = -1;
+        static unsigned n;
+        if (say < 0) say = getenv("KH1_N3DS_EYELOG") != NULL;
+        if (say && (n++ % 30 == 0 || gpu_eye_look[2] > 0)) printf("kh1-n3ds: picture %u: 3D: the camera looks %.0f far, the nearest stands at %.0f, on the screen lies %.0f%s\n", frame, look, near_, eye_at, gpu_eye_look[2] > 0 ? " (another camera)" : "");
+    }
+}
+bool gpu_eyes_on(void) { return eyes; }
 static bool eyes_want(void) {
     static float test = -2;
     static unsigned down;
     float s;
-    if (test < -1) { const char *e = getenv("KH1_N3DS_STEREO"), *a = getenv("KH1_N3DS_STEREOAT"); test = e ? (float)atof(e) : -1; if (a && atof(a) > 1) eye_at = (float)atof(a); }
+    if (test < -1) { const char *e = getenv("KH1_N3DS_STEREO"), *a = getenv("KH1_N3DS_STEREOAT"); test = e ? (float)atof(e) : -1; if (a && atof(a) > 1) eye_fixed = (float)atof(a); }
     s = test >= 0 ? test : gpu_no_depth ? 0 : osGet3DSliderState();
     if (!(s > 0.02f)) { if (++down > 120) queue_eyes_room(false); return false; }
     down = 0;
     while (!queue_eyes_room(true)) if (!evict(false)) return false;
-    eye_far = (s > 1 ? 1 : s) * 0.014f; /* (5.6 dots of the screen between the two at the horizon) */
+    eye_fit();
+    eye_far = (s > 1 ? 1 : s) * 0.026f; /* (10.4 dots of the screen between the two at the horizon) */
     return true;
 }
 static void ab_turn(void);
@@ -1507,6 +1548,19 @@ static void state(const Kf3Draw *d, bool textured) {
                 C3D_BlendingColor(f << 24);
                 s = GPU_CONSTANT_ALPHA;
             } else s = glow ? GPU_ONE : GPU_SRC_ALPHA;
+        } else if (p->fs == 1 && k->fetch != 1 && k->pre_a == 2 && k->pre_d == 2) s = GPU_ZERO; /* no colour of its own, it only darkens what is there: the pool of
+            * darkness under Darkside's fist, the black smoke of a blow (issue 4: both were pale, their colour added) */
+        else if (p->fs == 1 && k->fetch != 1 && k->pre_a == 1 && k->pre_d == 3 && k->csel != 1) { /* Cs x (0x80 - C) / 0x80 */
+            if (k->csel == 2) C3D_BlendingColor((d->u.fix >= 128 ? 255u : d->u.fix * 255u / 128) << 24);
+            s = k->csel == 2 ? GPU_ONE_MINUS_CONSTANT_ALPHA : GPU_ONE_MINUS_SRC_ALPHA;
+        }
+        if (k->fetch == 1 || (k->csel == 1 && k->pre_a != 2) || !(p->fs == 1 && ((k->pre_a == 2 && (k->pre_d == 2 || k->pre_d == 3)) || (k->pre_a == 3 && k->pre_d == 2) || (k->pre_a == 1 && k->pre_d == 3)))) {
+            static u32 told[8]; /* a rule of the GS's the chip is not given as it is: said once each */
+            static unsigned ntold;
+            const u32 rule = k->pre_a | (u32)k->pre_d << 3 | (u32)k->csel << 6 | (u32)(k->fetch == 1) << 8 | (u32)p->fs << 9 | (u32)p->fd << 12 | (u32)p->eq << 15 | (u32)(k->fetch == 1 ? k->fabcd : 0) << 18;
+            unsigned j;
+            for (j = 0; j < ntold && told[j] != rule; j++) ;
+            if (j == ntold && ntold < 8) { told[ntold++] = rule; printf("kh1-n3ds: picture %u: a blending the chip has no like of: source %d %d of %u, factors %u %u, kind %u, by reading %u %02x fix %u, %u corners, form %u\n", frame, k->pre_a - 2, k->pre_d - 2, k->csel, p->fs, p->fd, p->eq, k->fetch == 1, k->fabcd, d->u.fix, d->nv, d->vert); }
         }
         C3D_AlphaBlend(q, GPU_BLEND_ADD, s, t, GPU_ONE, GPU_ZERO);
     } else C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
@@ -3341,7 +3395,7 @@ static bool ready(const Kf3Draw *d, int pal, const Vert *in) {
         uvm_now[0] = t->su; uvm_now[1] = t->sv; uvm_now[2] = t->ou; uvm_now[3] = t->ov;
         C3D_FVUnifSet(GPU_VERTEX_SHADER, VSH_FVEC_uvm, t->su, t->sv, t->ou, t->ov);
     }
-    if (eyes && (int)cur_tgt == main_tgt) eye_row(d->nmat || d->pipe.ztest == 2);
+    if (eyes && (int)cur_tgt == main_tgt) eye_row(d->nmat || d->pipe.ztest >= 2); /* (the display's own asks for no depth, 1) */
     if (!last_ok || last_tex != textured || own_by != by) C3D_FVUnifSet(GPU_VERTEX_SHADER, VSH_FVEC_quse, textured, !textured, !by, (float)(by & 0xFF));
     if (!last_ok || own_byc != byc) C3D_FVUnifSet(GPU_VERTEX_SHADER, VSH_FVEC_dcol, (float)(byc & 0xFF), (float)(byc >> 8 & 0xFF), (float)(byc >> 16 & 0xFF), (float)(byc >> 24));
     if (by && (!last_ok || own_by != by || own_byc != byc || !now_ok)) { /* (the same, as the short programs hand it on) */

@@ -542,6 +542,23 @@ static u32 beat(void) {
     had = d;
     return !kh1_n3ds_beats() ? kh1_n3ds_beats_not() : d == 1 && before == 1 ? 1 : 2; /* (one after a three is the game's own unevenness: two and two) */
 }
+/* for two eyes: how far off the nearest character is whom the picture shows, by his bones (the map's pieces have their middle anywhere); 0 nobody */
+static f32 nearest(const KH1CmdRec *r, const u8 *ub) {
+    f32 o = 0;
+    u32 i, j;
+    if (!gpu_eyes_on()) return 0;
+    for (j = 0; j < r->ncmd; j++) {
+        const KH1Cmd *k = &r->cmd[j];
+        const f32 *m = (const f32 *)(ub + k->moff);
+        const u32 lo = k->xv ? k->mlo : 0;
+        if (k->kind != KH1_CMD_DRAW || k->lost || k->skin > 2 || k->nmat < lo + 4 || k->pass >= r->npass || r->pass[k->pass].rt != KH1_RT_MAIN) continue;
+        for (i = lo; i < k->nmat; i++, m += 16) {
+            const f32 w = m[15], x = m[3] < 0 ? -m[3] : m[3], y = m[7] < 0 ? -m[7] : m[7];
+            if (w > 8 && x < w && y < w && (!(o > 0) || w < o)) o = w;
+        }
+    }
+    return o;
+}
 static void frame(const KH1CmdRec *r) {
     const u8 *ub = r->uring.base + r->uring.cur * r->uring.slot, *vb = r->vring.base + r->vring.cur * r->vring.slot;
     u32 i, j, pro = 0, copied = 0, on = 0, shown = 0, strip, hollow, t0 = kh1_n3ds_us(), rt = 0;
@@ -568,7 +585,7 @@ static void frame(const KH1CmdRec *r) {
         void *t = kh1_n3ds_movie_picture(&w, &h, &news);
         if (!t || !news) return;
         frame_no++;
-        dq_begin();
+        dq_begin(0);
         dq_film(t, w, h);
         dq_end(0, 0x808080, 0);
         dq_begun();
@@ -592,7 +609,7 @@ static void frame(const KH1CmdRec *r) {
     }
     t0 = kh1_n3ds_us();
     kh1_n3ds_list = 2;
-    dq_begin();
+    dq_begin(nearest(r, ub));
     ask_again();
     if (frame_no % 60 == 0) age();
     t0 = kh1_n3ds_us();
@@ -782,6 +799,11 @@ orders:
                 d.shade_u = s->u.shader; d.shade_v = s->v.shader;
                 d.ulo = s->u.lo; d.uhi = s->u.hi; d.vlo = s->v.lo; d.vhi = s->v.hi;
             }
+            {   /* a test: the picture is kept (draw.c dump) as soon as one is drawn with this texture register for the Nth picture (KH1_N3DS_CHIPTEX=hex:N) */
+                static u32 lo, nth, seen, last; static int init; extern volatile int kh1_chip_want;
+                if (!init) { const char *e = getenv("KH1_N3DS_CHIPTEX"), *q = e ? strchr(e, ':') : 0; init = 1; lo = e ? strtoul(e, 0, 16) : 0; nth = q ? strtoul(q + 1, 0, 10) : 1; }
+                if (lo && d.tex >= 0 && d.tex < (s32)KH1_TEXCACHE_SLOTS && slot[d.tex].lo == lo && last != frame_no) { last = frame_no; if (++seen == nth) { kh1_chip_want = 1; lo = 0; } }
+            }
             {   /* a test's list of one picture's draws, as tools/n3ds/frameview.c -l writes them (KH1_N3DS_LIST=vblank) */
                 static unsigned long at; static int init; extern unsigned long kh1_host_frame(void);
                 static u32 pic;
@@ -843,6 +865,15 @@ orders:
         if (t) { dq_film(t, w, h); shown = 1; }
     }
     large_made();
+    { /* A room's first picture names every piece of it alone (they are joined from the second on), and where that is more than the table holds, what comes last is
+       * left out: Traverse Town's had no ground, nobody in it and no display (2026-12-30..2027-01-02, "lost 60").  Such a picture is not shown, the one before it
+       * stays; twice at most, should every picture be one.  KH1_N3DS_HALFSHOWN=1, a test: as before */
+        static u32 held;
+        static int half = -1;
+        if (half < 0) half = getenv("KH1_N3DS_HALFSHOWN") != NULL;
+        if (!r->dropped || part) held = part ? held : 0;
+        else if (shown && !half && held < 2) { held++; shown = 0; printf("kh1-n3ds: picture %u: not shown: %u draws had no place in it\n", frame_no, r->dropped); }
+    }
     dq_end(shown, shade, shown ? beat() : 0);
     { /* the drawing thread has begun this one, so the chip is done with the picture two before it (queue.c): its vertices' memory is
        * the recorder's again (ring.h's third slot), and the shapes that stay it named may go */

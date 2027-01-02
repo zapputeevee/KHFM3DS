@@ -126,6 +126,7 @@ static void black_box(u32 from, u32 to) {
 }
 
 static u32 pic_at;    /* where this picture's orders begin, counting up */
+volatile int kh1_chip_want;
 /* a test's picture for the chip test (chiptest/main.c): every order with what it points at (KH1_N3DS_CHIPDUMP=vblank, in the emulator) */
 static void dump_rec(FILE *f, u32 kind, const void *a, u32 na, const void *b, u32 nb, const void *c, u32 nc, const void *d, u32 nd) {
     u32 h[2] = { kind, na + nb + nc + nd }, z = 0;
@@ -215,6 +216,7 @@ static void carry_out(u32 kind, const void *p) {
         kh1_perf_tick(2);
         kh1_n3ds_phase = 3;
         if (on && p) { begins[0] = begins[1]; begins[1] = (u32)((const u32 *)p - 2 - ring); }
+        if (p) memcpy(gpu_eye_look, p, 12);
         open = gpu_frame_begin(false);
         there = false;
         __dmb();
@@ -332,6 +334,7 @@ static void thread(void *a) {
                 static unsigned long want = 1;
                 extern unsigned long kh1_host_frame(void);
                 if (want == 1) want = getenv("KH1_N3DS_CHIPDUMP") ? strtoul(getenv("KH1_N3DS_CHIPDUMP"), NULL, 10) : 0;
+                if (!want && kh1_chip_want) { kh1_chip_want = 0; want = kh1_host_frame(); } /* (render.c KH1_N3DS_CHIPTEX) */
                 if (want && kh1_host_frame() >= want && gpu_stats.draws > 20) { char path[64]; dump(t + op[1], want); snprintf(path, sizeof path, "sdmc:/3ds/kh1/chip_%05lu.ppm", want); if (!gpu_keep(path)) printf("kh1-n3ds: %s: not kept\n", path); want = 0; } /* (and what the chip made of it: tools/n3ds/chipview.c draws it by the book) */
             }
             t += op[1];
@@ -407,7 +410,21 @@ void dq_spent(unsigned id) { u32 i = id; give(SPENT, &i, sizeof i); } /* its pic
 void dq_source(unsigned id, unsigned w, unsigned h, unsigned fmt, bool texa, const void *px) { OSource o = { id, w, h, fmt, texa, px, 0 }; if (gpu_sums && px && w) o.sum = gpu_sum(px, w, h, fmt); give(SOURCE, &o, sizeof o); }
 void dq_palette(unsigned id, const uint32_t *col) { OPalette o; o.id = id; memcpy(o.col, col, sizeof o.col); give(PALETTE, &o, sizeof o); }
 void dq_free(void *p) { if (p) give(FREE, &p, sizeof p); }
-void dq_begin(void) { u32 z = 0; kh1_perf_tick(1); frames++; give(BEGIN, &z, 4); }
+void dq_begin(float near_) {
+    extern float kh1_cam_eye[4] __asm__("D_002E2780"), kh1_cam_at[4] __asm__("D_002E2790"); /* (src/camera/view.c: this picture's, still) */
+    static float was[6];
+    float v[3], t[3], now[6], moved = 0, turned = 0;
+    int i;
+    for (i = 0; i < 3; i++) { now[i] = kh1_cam_eye[i]; t[i] = now[3 + i] = kh1_cam_at[i] - kh1_cam_eye[i]; moved += (now[i] - was[i]) * (now[i] - was[i]); turned += t[i] * was[3 + i]; }
+    v[0] = __builtin_sqrtf(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]); /* how far off it is what the camera looks at: the depth for two eyes (gpu.c eye_fit) */
+    v[1] = near_;
+    /* another camera: it stands a good way from where it stood, or looks 25 degrees and more elsewhere */
+    v[2] = moved > 150.0f * 150.0f || turned < 0.9f * v[0] * __builtin_sqrtf(was[3] * was[3] + was[4] * was[4] + was[5] * was[5]);
+    memcpy(was, now, sizeof was);
+    kh1_perf_tick(1);
+    frames++;
+    give(BEGIN, v, sizeof v);
+}
 void dq_vertices(const void *base, size_t n, size_t room) { OVertices o = { base, n, room }; give(VERTICES, &o, sizeof o); }
 bool dq_target(unsigned tgt, unsigned rt, unsigned w, unsigned h, bool clear) {
     OTarget o = { tgt, rt, w, h, clear };

@@ -17,7 +17,7 @@ bool px_start(size_t bytes);
 void *px_alloc(size_t n);
 void px_free(void *p);
 extern size_t px_used;
-void dq_begin(void);         /* a frame, and its vertices */
+void dq_begin(float near_);  /* a frame (near_: its nearest character, for two eyes, 0 nobody), and its vertices */
 void dq_vertices(const void *base, size_t n, size_t room);
 bool dq_target(unsigned tgt, unsigned rt, unsigned w, unsigned h, bool clear); /* false: nothing is drawn there */
 void dq_draw(const Kf3Draw *d, int pal, const float *mats, const void *verts);

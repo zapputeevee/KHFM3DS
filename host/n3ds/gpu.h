@@ -58,6 +58,8 @@ void gpu_palette(unsigned id, const uint32_t *col); /* 256 colours, copied */
 void gpu_sources_clear(void);
 const void *gpu_source_of(unsigned id, uint32_t s[5], uint32_t *bytes); /* a source as it was given (id, w, h, fmt, texa), its texels; NULL: none */
 const uint32_t *gpu_palette_of(unsigned id);
+extern float gpu_eye_look[3];   /* for two eyes: how far off this picture's camera looks, its nearest character (0 nobody), whether it is another camera */
+bool gpu_eyes_on(void);
 bool gpu_frame_begin(bool vsync);
 /* the frame's vertices when they are in gpu_alloc's memory (n bytes of its room, whose rest the renderer may use until
  * the chip is done with the frame) */

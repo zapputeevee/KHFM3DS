@@ -168,7 +168,7 @@ static void say(int row, const char *fmt, ...) {
     gfxFlushBuffers();
 }
 
-#define BUILD "Beta 4 test (build 62)" /* on the lower screen, and the log's first line */
+#define BUILD "Beta 4 test (build 63)" /* on the lower screen, and the log's first line */
 static void texts(void) { /* the text screen, but for its numbers */
     say(2, " Kingdom Hearts Final Mix 3D\x1b[3;1H " BUILD);
     say(10, " A attack / confirm    B jump / back");
@@ -1597,7 +1597,7 @@ int main(void) {
     { extern int gpu_near; extern unsigned gpu_near_kib; if (getenv("KH1_N3DS_NEAR")) gpu_near = atoi(getenv("KH1_N3DS_NEAR")); if (getenv("KH1_N3DS_NEARKB")) gpu_near_kib = (unsigned)atoi(getenv("KH1_N3DS_NEARKB")); }
     { extern int gpu_trim; if (getenv("KH1_N3DS_TRIM")) gpu_trim = atoi(getenv("KH1_N3DS_TRIM")); }
     gpu_sums = getenv("KH1_N3DS_SUMS") ? atoi(getenv("KH1_N3DS_SUMS")) : 0;
-    { extern int gpu_oldmove; extern unsigned gpu_tex_budget; gpu_oldmove = getenv("KH1_N3DS_OLDMOVE") != NULL; { extern int gpu_body_new, gpu_body_old; gpu_body_new = getenv("KH1_N3DS_BODYNEW") != NULL; gpu_body_old = getenv("KH1_N3DS_BODYOLD") != NULL; } if (getenv("KH1_N3DS_WHOLE")) gpu_whole = atoi(getenv("KH1_N3DS_WHOLE")); if (getenv("KH1_N3DS_FLATROOM")) gpu_flat_room = atoi(getenv("KH1_N3DS_FLATROOM")); if (getenv("KH1_N3DS_TEXBUDGET")) gpu_tex_budget = (unsigned)atoi(getenv("KH1_N3DS_TEXBUDGET")) << 10; }
+    { extern int gpu_oldmove; extern unsigned gpu_tex_budget; gpu_oldmove = getenv("KH1_N3DS_OLDMOVE") != NULL; { extern int gpu_body_new, gpu_body_old; gpu_body_new = getenv("KH1_N3DS_BODYNEW") != NULL; gpu_body_old = getenv("KH1_N3DS_BODYOLD") != NULL; } if (getenv("KH1_N3DS_WHOLE")) gpu_whole = atoi(getenv("KH1_N3DS_WHOLE")); if (getenv("KH1_N3DS_FLATROOM")) gpu_flat_room = atoi(getenv("KH1_N3DS_FLATROOM")); { extern int gpu_flat_keep; if (getenv("KH1_N3DS_FLATKEEP")) gpu_flat_keep = atoi(getenv("KH1_N3DS_FLATKEEP")); } if (getenv("KH1_N3DS_TEXBUDGET")) gpu_tex_budget = (unsigned)atoi(getenv("KH1_N3DS_TEXBUDGET")) << 10; }
     { extern int gpu_corners; gpu_corners = getenv("KH1_N3DS_CORNERS") != NULL; }
     { extern int gpu_text; if (getenv("KH1_N3DS_TEXT")) gpu_text = atoi(getenv("KH1_N3DS_TEXT")); }
     { extern s32 kh1_big_text; if (getenv("KH1_N3DS_BIGTEXT")) kh1_big_text = atoi(getenv("KH1_N3DS_BIGTEXT")); }
