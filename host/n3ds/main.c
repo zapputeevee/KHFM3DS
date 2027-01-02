@@ -168,11 +168,12 @@ static void say(int row, const char *fmt, ...) {
     gfxFlushBuffers();
 }
 
-#define BUILD "Beta 4 test (build 60)" /* on the lower screen, and the log's first line */
+#define BUILD "Beta 4 test (build 61)" /* on the lower screen, and the log's first line */
 static void texts(void) { /* the text screen, but for its numbers */
     say(2, " Kingdom Hearts Final Mix 3D\x1b[3;1H " BUILD);
     say(10, " A attack / confirm    B jump / back");
     say(11, " START pause    D-pad choose an answer");
+    say(12, " C-Stick, or slide on this screen: camera");
     say(13, " L + R + START + SELECT: close");
     say(15, kh1_fieldmap_there ? " Something looks wrong? Hold SELECT and" : " Something looks wrong? Hold SELECT and tap:");
     say(16, kh1_fieldmap_there ? " tap: the picture is saved on the card." : " the picture is saved on the card.");
@@ -539,6 +540,10 @@ static void report(unsigned long frame) {
             { extern unsigned gpu_trim_why[8][2];
               if (gpu_trim) printf("kh1-n3ds: trim: not looked at: small %u/%u, no table %u/%u, too many a picture %u/%u, between two bones %u, alone %u; of %u parts; summed again %u/%u; checked %u, dropped wrongly %u\n", gpu_trim_why[0][0], gpu_trim_why[0][1], gpu_trim_why[1][0], gpu_trim_why[1][1], gpu_trim_why[2][0], gpu_trim_why[2][1], gpu_trim_why[3][0], gpu_trim_why[3][1], gpu_trim_why[5][0], gpu_trim_why[4][0], gpu_trim_why[4][1], gpu_trim_why[6][0], gpu_trim_why[7][0]);
               memset(gpu_trim_why, 0, sizeof gpu_trim_why); }
+            { extern unsigned gpu_trim_kind[2][4]; const unsigned n_ = gpu_trim_n[0] ? gpu_trim_n[0] : 1;
+              if (gpu_trim) printf("kh1-n3ds: trim: a picture: land %u pieces, %u triangles, %u left out, %.2f ms; bodies %u, %u, %u, %.2f\n", gpu_trim_kind[0][0] / n_, gpu_trim_kind[0][1] / n_, gpu_trim_kind[0][2] / n_, gpu_trim_kind[0][3] / 1000.0 / n_,
+                                   gpu_trim_kind[1][0] / n_, gpu_trim_kind[1][1] / n_, gpu_trim_kind[1][2] / n_, gpu_trim_kind[1][3] / 1000.0 / n_);
+              memset(gpu_trim_kind, 0, sizeof gpu_trim_kind); }
             memset(gpu_trim_n, 0, sizeof gpu_trim_n);
         }
                 printf("kh1-n3ds: joined lists: %u runs, %u found, %u made, %u stale, %u without room; %u lists, %u KiB\n", now[0] - was[0], now[1] - was[1], now[2] - was[2], now[3] - was[3], now[4] - was[4],
@@ -1443,20 +1448,17 @@ static bool spare_set(void) { /* (under the lock) */
     return true;
 }
 static void spare_start(void) { LightLock_Init(&spare_lock); spare_on = true; spare_set(); }
+/* (the block itself is handed over, cut to size.  Until build 60 it was given back and asked for again, and now and then another thread's small request lay
+ * in it by then: "gone", for what cannot do without) */
 static void *spare_give(size_t n) {
-    void *p = NULL;
+    void *p = NULL, *q;
+    size_t had = 0;
     if (!spare_on) return NULL;
     LightLock_Lock(&spare_lock);
-    if (spare && n <= spare_n) {
-        free(spare);
-        spare = NULL;
-        p = __real_malloc(n);
-        printf("kh1-n3ds: heap: the block set aside is opened for %u KiB: %s\n", (unsigned)(n >> 10), p ? "taken" : "gone");
-    } else if (!spare && spare_bits && n <= SPARE_BIT) {
-        free(spare_bit[--spare_bits]);
-        p = __real_malloc(n);
-        printf("kh1-n3ds: heap: a block of 64 KiB set aside is opened for %u KiB: %s, %u left\n", (unsigned)(n >> 10), p ? "taken" : "gone", spare_bits);
-    }
+    if (spare && n <= spare_n) { p = spare; had = spare_n; spare = NULL; }
+    else if (!spare && spare_bits && n <= SPARE_BIT) { p = spare_bit[--spare_bits]; had = SPARE_BIT; }
+    if (p && had - n >= 1024 && (q = realloc(p, n ? n : 1))) p = q; /* (shorter: it stays where it is) */
+    if (p) printf("kh1-n3ds: heap: the block set aside is opened for %u KiB, %u of 64 KiB left\n", (unsigned)(n >> 10), spare_bits);
     LightLock_Unlock(&spare_lock);
     return p;
 }
