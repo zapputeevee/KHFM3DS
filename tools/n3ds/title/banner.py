@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""banner.py BANNER.bnr CROWN.rgba OUT.bnr: the HOME Menu banner with another crown: CROWN.rgba is the 64 x 64 picture tools/n3ds/title/title.swift draws
-(title.swift OUTDIR crown).  A banner is a model (CGFX, LZ11-packed) and a sound (CWAV); only the texture named crown is changed."""
+"""banner.py BANNER.bnr PICTURE.rgba OUT.bnr [crown | title]: the HOME Menu banner with another crown (64 x 64) or other letters (256 x 128), as
+tools/n3ds/title/title.swift draws them (title.swift OUTDIR crown, title.swift OUTDIR letters).  A banner is a model (CGFX, LZ11-packed) and a sound (CWAV);
+only the texture of that name is changed.  Nothing in it is taken from the game or its logo."""
 import struct, sys
 
-banner, crown, out = sys.argv[1:]
+banner, crown, out = sys.argv[1:4]
+what = sys.argv[4] if len(sys.argv) > 4 else "crown"
+W, H = {"crown": (64, 64), "title": (256, 128)}[what]
 b, px = open(banner, "rb").read(), open(crown, "rb").read()
-assert b[:4] == b"CBMD" and len(px) == 64 * 64 * 4
+assert b[:4] == b"CBMD" and len(px) == W * H * 4
 at, sound = struct.unpack_from("<I", b, 8)[0], struct.unpack_from("<I", b, 0x84)[0]
 
 
@@ -53,17 +56,17 @@ p = -1
 while True:  # the texture's record: its name, its sides, where its pixels are
     p = model.index(b"TXOB", p + 1)
     name = p + 8 + struct.unpack_from("<I", model, p + 8)[0]
-    if struct.unpack_from("<I", model, p - 4)[0] == 0x20000011 and model[name:name + 6] == b"crown\0": break
-assert struct.unpack_from("<2I", model, p + 0x14) == (64, 64) and struct.unpack_from("<I", model, p + 0x30)[0] == 4  # RGBA4
+    if struct.unpack_from("<I", model, p - 4)[0] == 0x20000011 and model[name:name + len(what) + 1] == what.encode() + b"\0": break
+assert struct.unpack_from("<2I", model, p + 0x14) == (H, W) and struct.unpack_from("<I", model, p + 0x30)[0] == 4  # RGBA4
 size, far = struct.unpack_from("<2I", model, p + 0x40)
 to = p + 0x44 + far
-assert size == 64 * 64 * 2
-for y in range(64):  # (the model has its pictures upside down)
-    for x in range(64):
-        r, g, c, a = (min(15, v * 15 // 255 + (v * 15 % 255 > 127)) for v in px[(y * 64 + x) * 4:(y * 64 + x) * 4 + 4])
-        if a: r, g, c = (min(15, round(v / (px[(y * 64 + x) * 4 + 3] / 255) * 15 / 255)) for v in px[(y * 64 + x) * 4:(y * 64 + x) * 4 + 3])  # (the drawing's colours are times their alpha)
-        m = sum((x >> k & 1) << 2 * k | (63 - y >> k & 1) << 2 * k + 1 for k in range(3))
-        struct.pack_into("<H", model, to + (((63 - y >> 3) * 8 + (x >> 3)) * 64 + m) * 2, r << 12 | g << 8 | c << 4 | a)
+assert size == W * H * 2
+for y in range(H):  # (the model has its pictures upside down)
+    for x in range(W):
+        r, g, c, a = (min(15, v * 15 // 255 + (v * 15 % 255 > 127)) for v in px[(y * W + x) * 4:(y * W + x) * 4 + 4])
+        if a: r, g, c = (min(15, round(v / (px[(y * W + x) * 4 + 3] / 255) * 15 / 255)) for v in px[(y * W + x) * 4:(y * W + x) * 4 + 3])  # (the drawing's colours are times their alpha)
+        m = sum((x >> k & 1) << 2 * k | (H - 1 - y >> k & 1) << 2 * k + 1 for k in range(3))
+        struct.pack_into("<H", model, to + (((H - 1 - y >> 3) * (W // 8) + (x >> 3)) * 64 + m) * 2, r << 12 | g << 8 | c << 4 | a)
 new = pack(bytes(model))
 assert unpack(new) == bytes(model)
 new += bytes(-len(new) % 16)

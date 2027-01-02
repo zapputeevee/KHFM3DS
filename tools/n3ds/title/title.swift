@@ -1,7 +1,8 @@
 // title.swift OUTDIR: the title's lower screen, drawn for this port (nothing in it is taken from a picture of the game): F0.png .. F7.png, the emblem
 // floating up and its glow growing, and ASK.png, F0 with its prompt.  Then: python3 pack.py ../../../host/n3ds/title_pics.h OUTDIR/ASK.png OUTDIR/F0.png .. OUTDIR/F7.png
 // title.swift OUTDIR PICTURE.png: with that picture (its white left out) in place of the drawn heart and crown, for a title.bin on your own card (pack.py OUT.bin ..)
-// title.swift OUTDIR crown: crown.rgba alone, 64 x 64, for the HOME Menu banner (banner.py)
+// title.swift OUTDIR crown: crown.rgba alone, 64 x 64, for the HOME Menu banner (banner.py); title.swift OUTDIR letters: letters.rgba, 256 x 128, for it too:
+// the name in a plain typeface, not the game's logo
 import AppKit
 let out = CommandLine.arguments[1], W = 320, H = 240
 func col(_ h: Int, _ al: CGFloat = 1) -> NSColor { NSColor(deviceRed: CGFloat(h >> 16) / 255, green: CGFloat(h >> 8 & 255) / 255, blue: CGFloat(h & 255) / 255, alpha: al) }
@@ -35,7 +36,24 @@ func text(_ s: String, _ font: String, _ size: CGFloat, _ cx: CGFloat, _ y: CGFl
     let f = NSFont(name: font, size: size) ?? NSFont.boldSystemFont(ofSize: size), a = NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c, .kern: kern]), w = a.size().width - kern
     NSGraphicsContext.saveGraphicsState(); let t = NSAffineTransform(); t.translateX(by: cx - w / 2, yBy: y + a.size().height); t.scaleX(by: 1, yBy: -1); t.concat(); a.draw(at: .zero); NSGraphicsContext.restoreGraphicsState()
 }
-let own = CommandLine.arguments.count > 2 && CommandLine.arguments[2] != "crown" ? NSImage(contentsOfFile: CommandLine.arguments[2]) : nil
+let own = CommandLine.arguments.count > 2 && !["crown", "letters"].contains(CommandLine.arguments[2]) ? NSImage(contentsOfFile: CommandLine.arguments[2]) : nil
+func line(_ s: String, _ size: CGFloat, _ y: CGFloat, _ kern: CGFloat, _ from: [Int], _ rim: Int) { // s as one shape, its middle at 128, its foot at y
+    let f = CTFontCreateWithName("Optima-ExtraBlack" as CFString, size, nil), p = NSBezierPath(); var x: CGFloat = 0
+    for u in s.utf16 { var c = u, g = CGGlyph(0), w = CGSize.zero; CTFontGetGlyphsForCharacters(f, &c, &g, 1); CTFontGetAdvancesForGlyphs(f, .horizontal, &g, &w, 1)
+        if let q = CTFontCreatePathForGlyph(f, g, nil) { var t = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: x, ty: 0); if let z = q.copy(using: &t) { p.append(NSBezierPath(cgPath: z)) } }
+        x += w.width + kern }
+    let t = NSAffineTransform(); t.translateX(by: 128 - (x - kern) / 2, yBy: y); p.transform(using: t as AffineTransform)
+    p.lineJoinStyle = .round; p.lineWidth = size * 0.2; col(0x020A1E).setStroke(); p.stroke(); p.lineWidth = size * 0.09; col(rim).setStroke(); p.stroke()
+    NSGradient(colors: from.map { col($0) })!.draw(in: p, angle: 90)
+}
+if CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "letters" {
+    let r = sheet(256, 128) {
+        line("KINGDOM", 43, 44, 2.5, [0xFFFFFF, 0xC4CEDF, 0x7E8CA8], 0x26334F)
+        line("HEARTS", 43, 86, 3.5, [0xFFFFFF, 0xC4CEDF, 0x7E8CA8], 0x26334F)
+        line("FINAL MIX 3D", 24, 116, 1.5, [0xFFF2B0, 0xE8B732, 0xA87310], 0x4A3000)
+    }
+    try! Data(bytes: r.bitmapData!, count: 256 * 128 * 4).write(to: URL(fileURLWithPath: out + "/letters.rgba")); try! r.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: out + "/letters.png")); exit(0)
+}
 if CommandLine.arguments.count > 2 && own == nil {
     let r = sheet(64, 64) { crown(32, 61, 54, 58) }
     try! Data(bytes: r.bitmapData!, count: 64 * 64 * 4).write(to: URL(fileURLWithPath: out + "/crown.rgba")); try! r.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: out + "/crown.png")); exit(0)
