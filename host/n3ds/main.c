@@ -168,7 +168,7 @@ static void say(int row, const char *fmt, ...) {
     gfxFlushBuffers();
 }
 
-#define BUILD "Beta 4 test (build 61)" /* on the lower screen, and the log's first line */
+#define BUILD "Beta 4 test (build 62)" /* on the lower screen, and the log's first line */
 static void texts(void) { /* the text screen, but for its numbers */
     say(2, " Kingdom Hearts Final Mix 3D\x1b[3;1H " BUILD);
     say(10, " A attack / confirm    B jump / back");
@@ -540,6 +540,11 @@ static void report(unsigned long frame) {
             { extern unsigned gpu_trim_why[8][2];
               if (gpu_trim) printf("kh1-n3ds: trim: not looked at: small %u/%u, no table %u/%u, too many a picture %u/%u, between two bones %u, alone %u; of %u parts; summed again %u/%u; checked %u, dropped wrongly %u\n", gpu_trim_why[0][0], gpu_trim_why[0][1], gpu_trim_why[1][0], gpu_trim_why[1][1], gpu_trim_why[2][0], gpu_trim_why[2][1], gpu_trim_why[3][0], gpu_trim_why[3][1], gpu_trim_why[5][0], gpu_trim_why[4][0], gpu_trim_why[4][1], gpu_trim_why[6][0], gpu_trim_why[7][0]);
               memset(gpu_trim_why, 0, sizeof gpu_trim_why); }
+            { extern unsigned gpu_near_n[8]; const unsigned n_ = gpu_trim_n[0] ? gpu_trim_n[0] : 1;
+              extern int gpu_near;
+              if (gpu_near) printf("kh1-n3ds: corners near the chip: a picture %u named there, %u not, %u of small pieces; %u pieces copied, %u times no room; compared %u, not the same %u\n",
+                                   gpu_near_n[0] / n_, gpu_near_n[1] / n_, gpu_near_n[2] / n_, gpu_near_n[3], gpu_near_n[4], gpu_near_n[5], gpu_near_n[6]);
+              memset(gpu_near_n, 0, sizeof gpu_near_n); }
             { extern unsigned gpu_trim_kind[2][4]; const unsigned n_ = gpu_trim_n[0] ? gpu_trim_n[0] : 1;
               if (gpu_trim) printf("kh1-n3ds: trim: a picture: land %u pieces, %u triangles, %u left out, %.2f ms; bodies %u, %u, %u, %.2f\n", gpu_trim_kind[0][0] / n_, gpu_trim_kind[0][1] / n_, gpu_trim_kind[0][2] / n_, gpu_trim_kind[0][3] / 1000.0 / n_,
                                    gpu_trim_kind[1][0] / n_, gpu_trim_kind[1][1] / n_, gpu_trim_kind[1][2] / n_, gpu_trim_kind[1][3] / 1000.0 / n_);
@@ -1589,6 +1594,7 @@ int main(void) {
     spare_start();
     heap_less();
     gpu_log = getenv("KH1_N3DS_TEXLOG");
+    { extern int gpu_near; extern unsigned gpu_near_kib; if (getenv("KH1_N3DS_NEAR")) gpu_near = atoi(getenv("KH1_N3DS_NEAR")); if (getenv("KH1_N3DS_NEARKB")) gpu_near_kib = (unsigned)atoi(getenv("KH1_N3DS_NEARKB")); }
     { extern int gpu_trim; if (getenv("KH1_N3DS_TRIM")) gpu_trim = atoi(getenv("KH1_N3DS_TRIM")); }
     gpu_sums = getenv("KH1_N3DS_SUMS") ? atoi(getenv("KH1_N3DS_SUMS")) : 0;
     { extern int gpu_oldmove; extern unsigned gpu_tex_budget; gpu_oldmove = getenv("KH1_N3DS_OLDMOVE") != NULL; { extern int gpu_body_new, gpu_body_old; gpu_body_new = getenv("KH1_N3DS_BODYNEW") != NULL; gpu_body_old = getenv("KH1_N3DS_BODYOLD") != NULL; } if (getenv("KH1_N3DS_WHOLE")) gpu_whole = atoi(getenv("KH1_N3DS_WHOLE")); if (getenv("KH1_N3DS_FLATROOM")) gpu_flat_room = atoi(getenv("KH1_N3DS_FLATROOM")); if (getenv("KH1_N3DS_TEXBUDGET")) gpu_tex_budget = (unsigned)atoi(getenv("KH1_N3DS_TEXBUDGET")) << 10; }

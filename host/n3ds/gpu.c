@@ -234,8 +234,11 @@ volatile int gpu_trim_back; /* how often the game was refused a block lately: th
 static unsigned trim_leave, trim_again, trim_since;
 unsigned gpu_trim_gone;
 unsigned gpu_trim_n[8]; /* pictures, pieces, triangles looked at, outside, turned away, between the pixels, no room, us */
-static unsigned trim_at, trim_out, trim_was;
+static unsigned trim_out, trim_was;
 static bool trim_now, zoomed;
+static bool near_unwanted; /* a target found no room in the chip's memory: the corners there give way (near_turn) */
+static void *near_there_;  /* (near_mem, below) */
+static bool near_makes_room; /* textures are being put out for them: none goes in */
 static int gpu_trim_wrong; /* KH1_N3DS_TRIMWRONG=1, a test: the other side left out, which must show */
 static unsigned trim_idle;
 unsigned gpu_trim_why[8][2]; /* pieces not looked at and their triangles: small, a joined list too young, so many a picture, several matrices, no room, another target; 6: checked, 7: dropped wrongly (KH1_N3DS_TRIMCHECK) */
@@ -244,8 +247,8 @@ static u32 tp_made;
 unsigned gpu_trim_kind[2][4]; /* the land (and whatever hangs on one matrix), the bodies: pieces, triangles, left out, us */
 int gpu_trim_bodies = 1; /* KH1_N3DS_TRIMBODIES=0, a test: bodies drawn whole */
 static unsigned tp_kept_on;
-static u16 *trim_ix[2];
 static void trim_give(void);
+static bool trim_there(void); /* its memory is taken */
 static int over_tgt = -1;
 static C3D_Tex ramp;
 static Vert *vbuf[2], *vb;
@@ -628,7 +631,7 @@ static void settle(void) {
     }
     /* (just arrived, and too little room: the room before's pictures leave the chip's memory at once, and the new ones do not wait to go in.  They lay there for 60
      * pictures with 3 MiB, while the display went without its words: First District, 2026-12-31) */
-    if (!tight() && (int)(frame - settled) < 0) return;
+    if ((!tight() && (int)(frame - settled) < 0) || near_makes_room) return;
     unsigned kib = 0;
     for (k = 0; k < (tight() || fresh ? 6u : 2u) && kib < ARRIVE_KIB; k++) {
         Tex *in = NULL;
@@ -1268,6 +1271,7 @@ static bool eyes_want(void) {
     return true;
 }
 static void ab_turn(void);
+static void near_turn(void);
 static bool now_ok; /* the shader holds the draw's own colour and fog as the short programs take them */
 bool gpu_frame_begin(bool vsync) {
     if (target_room) target_give();
@@ -1277,6 +1281,7 @@ bool gpu_frame_begin(bool vsync) {
     last_keep();
     frame++;
     ab_turn();
+    near_turn();
     tidy();
     settle();
     vb = vbuf[frame & 1];
@@ -1300,10 +1305,10 @@ bool gpu_frame_begin(bool vsync) {
     gpu_stats.was_tris = gpu_stats.tris; gpu_stats.was_draws = gpu_stats.draws; /* (a whole picture's) */
     trim_was = gpu_stats.tris + trim_out; /* (what it would have been) */
     trim_now = gpu_trim && trim_was >= (unsigned)gpu_trim / (eyes ? 2 : 1); /* (each is drawn twice for two eyes) */
-    trim_at = trim_out = 0;
+    trim_out = 0;
     tp_made = tp_kept_on = 0;
     /* (one or two are a room's loading, with or without this; not at once: the pictures on their way to the chip name its lists) */
-    if (gpu_trim_back >= 6 && trim_ix[0] && !trim_leave) { trim_leave = 4; gpu_trim_back = 0; }
+    if (gpu_trim_back >= 6 && trim_there() && !trim_leave) { trim_leave = 4; gpu_trim_back = 0; }
     if (frame % 64 == 0) gpu_trim_back = 0;
     if (trim_leave) {
         trim_now = false;
@@ -1317,7 +1322,7 @@ bool gpu_frame_begin(bool vsync) {
         }
     }
     if (trim_now) trim_idle = 0;
-    else if (trim_ix[0] && ++trim_idle == 1800) trim_give(); /* (a minute without need of it: its 800 KiB go back; no picture under way names them) */
+    else if (trim_there() && ++trim_idle == 1800) trim_give(); /* (a minute without need of it: its 700 KiB go back) */
     gpu_trim_n[0] += trim_now;
     gpu_stats.draws = gpu_stats.batches = gpu_stats.tris = gpu_stats.skipped = gpu_stats.copied = gpu_stats.beside = gpu_stats.shorts = gpu_stats.unseen = gpu_stats.kept = gpu_stats.skinned = gpu_stats.built = gpu_stats.built_kib = 0;
     C3D_TexBind(1, &ramp);
@@ -1388,6 +1393,7 @@ bool gpu_target(unsigned tgt, unsigned rt, unsigned w, unsigned h, bool clear) {
         /* In the chip's own memory, its depth too, or not at all: the chip draws nowhere else (main memory was tried here, for nothing, and not given
          * back: a megabyte or two a picture).  Old textures make way, and before the next picture a target long unused (target_give) */
         for (;;) {
+            if (near_there_ && vramSpaceFree() < (u32)tw * pow2(ph) * 8) near_unwanted = true;
             if (C3D_TexInitVRAM(&off[tgt].t, (u16)tw, (u16)pow2(ph), GPU_RGBA8)) {
                 if (flat) off[tgt].rt = C3D_RenderTargetCreateFromTex(&off[tgt].t, GPU_TEXFACE_2D, 0, -1);
                 else off[tgt].rt = C3D_RenderTargetCreateFromTex(&off[tgt].t, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH24);
@@ -2163,7 +2169,8 @@ static void draw_parts(const Kf3Draw *d, const float *mats, unsigned mlo, const 
  * A piece's memory may be another's the next time.  What it was made from is summed, and asked again when memory of its pages was freed (then for some
  * pictures on: who had it may be drawn a last time after that), and when it was not in the picture before */
 #include <arm_acle.h>
-#define TRIM_IDX 98304u /* a picture's: 32,768 triangles that stay, of pieces that lost some */
+/* (the lists lie behind the picture's own corners, where up to build 61 of 1,664 KiB at most 1,009 were used: two places of their own for them took 384 KiB from
+ * the textures, and on Destiny Islands the display's were made smaller for it) */
 #define TRIM_MIN 72u
 #define TP_TRIS 32u
 #define TP_PIECES 4096u /* (a power of two) */
@@ -2173,7 +2180,7 @@ static void draw_parts(const Kf3Draw *d, const float *mats, unsigned mlo, const 
 enum { KH1_PAGES = 64 }; /* (natdraw.h KH1_NATVB_PAGES) */
 typedef struct { float c[3], e[3], r, edge; } TrimBox; /* edge: a triangle's longest side, in the mean */
 typedef struct { u8 n, mi, slot, two; } TrimPart; /* so many triangles; slot: the matrix's box among the piece's own; two: between bones */
-typedef struct { const uint16_t *idx; const Vert *verts; u32 sum, epoch, tri; u16 part, parts, box, boxes, n, next, used, freed; u8 pa, pb, live, slots; } TrimPiece; /* boxes: one for each matrix (slots), then, if there is only one, one for each part */
+typedef struct { const uint16_t *idx; const Vert *verts; u32 sum, epoch, tri; u16 part, parts, box, boxes, n, next, used, freed, vmin, vn, near_at, near_born; u8 pa, pb, live, slots, near; } TrimPiece; /* boxes: one for each matrix (slots), then, if there is only one, one for each part */
 typedef struct { u32 draw; float ab[3][3], eye[3], side, dots, apart; } TrimView; /* of a matrix: its rows for x, y and w without signs, where the eye is, and how many dots one unit is at w = 1; apart: each of two eyes from there */
 typedef struct { u32 go, e0, e1; s32 least; u8 how; bool fine; const TrimView *w; } TrimSlot; /* how: 0 all stay, 1 to be looked at, 2 outside */
 typedef struct { u32 tag; s32 x, y; u32 out; } TrimAt; /* 1/32 of a dot from the picture's middle; the sides it is outside of; 16: behind the eye or far off; 32: of no matrix here */
@@ -2193,13 +2200,179 @@ static TrimView *trim_view; /* by the matrix's number; of the draw that is in it
 extern u8 *kh1_natvb_mem;
 extern u32 kh1_natvb_bytes;
 extern volatile u32 kh1_natvb_page_epoch[];
+/* ---- corners in the chip's own memory (2027-01-02).  The owner's console, 2026-12-30 (probe1.txt): 4,096 triangles that share their corners take the chip
+ * 0.77 ms when those lie in main memory and 0.49 in its own; in the game, where they are read out of order, a corner costs two and a half times as much
+ * as there.  All that is drawn on Destiny Islands is 1.6 MiB of corners, strewn over the 5.6 of the store.  So the pieces trim knows, whose triangles it
+ * writes down anew for each picture, have their corners close together in a part of the chip's memory as well, each copied there once by the chip, and
+ * the lists name them there.  A draw has one place for all its corners: it is read there when all of its pieces are, and its pieces are only asked for
+ * when all of them fit.  The textures want that memory too, and which of the two is worth more there only the console knows: so where much is drawn and the
+ * textures have room elsewhere, the chip is asked.  Some seconds as it was, some with the corners there and the textures that show least put out, twice
+ * over; what took the chip less time stays as long as the room does.  A piece that changes is copied again (trim_piece knows), one that goes gives its place back; that is used again from the next
+ * picture on, and the chip takes what it is given in turn */
+#define NEAR_UNIT 16u      /* corners */
+#define NEAR_MOST 4096u    /* units: 2 MiB, as far as 16 bits name corners */
+int gpu_near; /* KH1_N3DS_NEAR=1, a test: on; 2, each piece compared with the store now and then as well; 3, and always found better.  Off until the owner's
+               * console has said what it would bring (probe3.txt, below): the emulator does not know what the chip's memory is worth */
+unsigned gpu_near_kib = 1024; /* KH1_N3DS_NEARKB, at most */
+unsigned gpu_near_n[8];       /* corners named: near, by lists not all near, of other draws; pieces copied; no room; pieces compared, of them not the same */
+struct { float ms, ktris; unsigned n; } gpu_near_ab[2]; /* the chip's time as it was and with them, of the last trial */
+static Vert *near_mem;
+static u32 near_units, near_free, near_from;
+static struct { u8 *at; u32 bytes; } near_part[24]; /* what is free lies in gaps between targets and textures: all of them within 2 MiB, as far as a list's numbers reach from one place */
+static unsigned near_parts;
+static u32 near_map[NEAR_MOST / 32];
+static struct { const Vert *from; u32 at, n; } near_job[96];
+static unsigned near_jobs, near_swept;
+static enum { NEAR_IDLE, NEAR_WITHOUT, NEAR_OUT, NEAR_WITH, NEAR_KEPT, NEAR_OFF } near_is;
+static unsigned near_since, near_round, near_room; /* the picture its state began in; how often both were tried; the room's first picture */
+static bool near_now;
+static void near_mark(u32 at, u32 n, bool on) { for (; n; n--, at++) if (on) near_map[at >> 5] |= 1u << (at & 31); else near_map[at >> 5] &= ~(1u << (at & 31)); }
+static u32 near_units_of(const TrimPiece *p) { return (p->vn + NEAR_UNIT - 1u) / NEAR_UNIT; }
+static void near_let_go(TrimPiece *p) { if (p->near) { near_mark(p->near_at / NEAR_UNIT, near_units_of(p), false); near_free += near_units_of(p); p->near = 0; } }
+static bool near_take(TrimPiece *p) {
+    const u32 need = near_units_of(p);
+    u32 i, run = 0, tried;
+    if (p->near) return true;
+    if (!need || near_jobs == 96) return false;
+    if (need > near_free) return false;
+    for (i = near_from, tried = 0; tried < near_units + need; tried++) {
+        if (i == near_units) { i = 0; run = 0; }
+        run = near_map[i >> 5] >> (i & 31) & 1 ? 0 : run + 1;
+        i++;
+        if (run == need) {
+            near_mark(i - need, need, true);
+            near_free -= need;
+            near_from = i;
+            p->near = 1; p->near_at = (u16)((i - need) * NEAR_UNIT); p->near_born = (u16)frame;
+            near_job[near_jobs].from = p->verts + p->vmin; near_job[near_jobs].at = p->near_at; near_job[near_jobs++].n = p->vn;
+            return true;
+        }
+    }
+    return false;
+}
+static void near_sweep(void) { /* what was not drawn for some pictures leaves, once a picture at most */
+    unsigned i;
+    if (near_swept == frame || !tp) return;
+    near_swept = frame;
+    for (i = 0; i < tp_n; i++) { TrimPiece *p = &tp[(tp_head + i) & (TP_PIECES - 1)]; if (p->near && (u16)(frame - p->used) > 8) near_let_go(p); }
+}
+static void near_give(void) {
+    unsigned i;
+    if (!near_mem) return;
+    if (tp) for (i = 0; i < tp_n; i++) tp[(tp_head + i) & (TP_PIECES - 1)].near = 0;
+    for (i = 0; i < near_parts; i++) vramFree(near_part[i].at); /* (who gets the place is written there by the chip, after the pictures it has in hand) */
+    near_parts = 0;
+    near_mem = NULL; near_there_ = NULL; near_jobs = 0;
+}
+#define NEAR_SPARE (256u * 1024) /* stays free for a target to come */
+static bool near_find(void) {
+    const u32 reach = NEAR_MOST * NEAR_UNIT * sizeof(Vert);
+    u32 size, sum, best = 0, left;
+    unsigned i, k, from = 0, n = 0;
+    for (size = 1024 * 1024; size >= 32 * 1024; size /= 2)
+        while (n < 24 && vramSpaceFree() >= size + NEAR_SPARE && size <= gpu_near_kib * 1024 && (near_part[n].at = vramAlloc(size))) near_part[n++].bytes = size;
+    for (i = 1; i < n; i++) for (k = i; k && near_part[k].at < near_part[k - 1].at; k--) { const u8 *const a = near_part[k].at; const u32 b = near_part[k].bytes; near_part[k] = near_part[k - 1]; near_part[k - 1].at = (u8 *)(uintptr_t)a; near_part[k - 1].bytes = b; }
+    for (i = 0; i < n; i++) { /* from which of them on do most lie in reach */
+        for (sum = 0, k = i; k < n && near_part[k].at + near_part[k].bytes <= near_part[i].at + reach; k++) sum += near_part[k].bytes;
+        if (sum > best) { best = sum; from = i; }
+    }
+    left = best >= gpu_near_kib * 1024 * 3 / 4 ? gpu_near_kib * 1024 : 0;
+    near_mem = left ? (Vert *)(((uintptr_t)near_part[from].at + 511) & ~(uintptr_t)511) : NULL; /* (the units count from here) */
+    near_units = NEAR_MOST; near_free = near_from = 0; near_parts = 0;
+    memset(near_map, 0xFF, sizeof near_map);
+    for (i = 0; i < n; i++) {
+        u8 *const at = near_part[i].at;
+        const u32 b = near_part[i].bytes;
+        if (i < from || !left || at + b > (u8 *)near_mem + reach) { vramFree(at); continue; }
+        left = b > left ? 0 : left - b;
+        { /* whole units of it */
+            const u32 one = NEAR_UNIT * sizeof(Vert), a0 = at < (u8 *)near_mem ? 0 : ((u32)(at - (u8 *)near_mem) + one - 1) / one, a1 = (u32)(at + b - (u8 *)near_mem) / one;
+            near_mark(a0, a1 - a0, false);
+            near_free += a1 - a0;
+        }
+        near_part[near_parts].at = at; near_part[near_parts++].bytes = b;
+    }
+    if (near_mem && !near_parts) near_mem = NULL;
+    return near_mem != NULL;
+}
+/* as a picture begins, before its first draw: what was asked for in the one before */
+static void near_to(int is) { near_is = is; near_since = frame; near_makes_room = is == NEAR_OUT; }
+static bool near_put_out(void) { /* some of the textures that show least leave the chip's memory; their places are free two pictures on */
+    unsigned i, k;
+    for (k = 0; k < 4; k++) {
+        Tex *o = NULL;
+        for (i = 0; i < ntex; i++) if (tex[i].bytes && tex[i].vram && (!o || worth(&tex[i]) < worth(o))) o = &tex[i];
+        if (!o || linearSpaceFree() < o->bytes + 1024 * 1024 || !move(o, false)) return k != 0;
+    }
+    return true;
+}
+static void near_turn(void) {
+    const unsigned at = frame - near_since, ab = near_is == NEAR_WITH;
+    const bool heavy = gpu_stats.tris + trim_out >= (unsigned)gpu_trim;
+    unsigned i;
+    if (!gpu_near || gpu_trying) return;
+    if (near_room != dark_at || (near_unwanted && near_mem)) { /* another room; or a target needs the place */
+        if (near_mem) { near_give(); printf("kh1-n3ds: picture %u: corners in the chip's memory: %s\n", frame, near_room != dark_at ? "another room" : "a target needs the place"); }
+        near_to(near_room != dark_at ? NEAR_IDLE : NEAR_OFF);
+        near_room = dark_at;
+    }
+    near_unwanted = false;
+    switch (near_is) {
+    case NEAR_IDLE: /* the room's textures need some seconds to go in */
+        if (frame % 32 || !heavy || frame - dark_at < 180 || linearSpaceFree() < gpu_near_kib * 1024 + 2048 * 1024) break;
+        memset(gpu_near_ab, 0, sizeof gpu_near_ab); near_round = 0;
+        near_to(NEAR_WITHOUT);
+        break;
+    case NEAR_WITHOUT: case NEAR_WITH:
+        if (!heavy && at < 400) { near_since++; break; } /* (the clock stands while there is little to draw) */
+        if (at >= 48 && at < 112 && heavy) { /* (the time is an earlier picture's; the first second is the moving's) */
+            gpu_near_ab[ab].ms += C3D_GetDrawingTime(); gpu_near_ab[ab].ktris += gpu_stats.tris * 0.001f; gpu_near_ab[ab].n++;
+        }
+        if (at < 112) break;
+        if (!ab) { near_to(NEAR_OUT); break; }
+        if (++near_round < 2) { near_give(); near_to(NEAR_WITHOUT); break; }
+        { /* by the triangle, and what a picture costs without any (2.3 ms): the camera does not stand still */
+            const float a = gpu_near_ab[0].ms / (gpu_near_ab[0].ktris * 0.76f + gpu_near_ab[0].n * 2.3f + 0.001f), b = gpu_near_ab[1].ms / (gpu_near_ab[1].ktris * 0.76f + gpu_near_ab[1].n * 2.3f + 0.001f);
+            const bool better = gpu_near == 3 || b < a * 0.97f;
+            printf("kh1-n3ds: picture %u: corners in the chip's memory: as it was %.2f ms a picture of %.1f thousand triangles, with them %.2f of %.1f (%u and %u pictures): %s\n", frame,
+                   gpu_near_ab[0].ms / (gpu_near_ab[0].n + 0.001f), gpu_near_ab[0].ktris / (gpu_near_ab[0].n + 0.001f), gpu_near_ab[1].ms / (gpu_near_ab[1].n + 0.001f), gpu_near_ab[1].ktris / (gpu_near_ab[1].n + 0.001f),
+                   gpu_near_ab[0].n, gpu_near_ab[1].n, better ? "they stay" : "they go");
+            if (!better) near_give();
+            near_to(better ? NEAR_KEPT : NEAR_OFF);
+        }
+        break;
+    case NEAR_OUT: /* until there is room for most of them */
+        if (at % 4 == 0) {
+            if (near_find()) {
+                near_there_ = near_mem; near_jobs = 0;
+                printf("kh1-n3ds: picture %u: corners in the chip's memory: room for %lu KiB in %u pieces\n", frame, near_free * NEAR_UNIT * sizeof(Vert) >> 10, near_parts);
+                near_to(NEAR_WITH);
+            } else if (at > 120 || !near_put_out()) { printf("kh1-n3ds: picture %u: corners in the chip's memory: no room to be had\n", frame); near_to(NEAR_OFF); }
+        }
+        break;
+    case NEAR_KEPT: if (trim_idle > 900 || linearSpaceFree() < 768 * 1024) { near_give(); near_to(NEAR_OFF); } break;
+    case NEAR_OFF: if (at > 3600) near_to(NEAR_IDLE); break; /* (two minutes on, if it is still the same room) */
+    }
+    near_now = near_mem != NULL;
+    for (i = 0; i < near_jobs; i++) C3D_SyncTextureCopy((u32 *)(uintptr_t)near_job[i].from, 0, (u32 *)(void *)(near_mem + near_job[i].at), 0, near_job[i].n * sizeof(Vert), GX_TRANSFER_RAW_COPY(1));
+    gpu_near_n[3] += near_jobs;
+    near_jobs = 0;
+    if (gpu_near >= 2 && frame % 32 == 20 && tp && near_mem) for (i = 0; i < tp_n; i++) { /* (the chip has done with the copy long ago) */
+        const TrimPiece *p = &tp[(tp_head + i) & (TP_PIECES - 1)];
+        if (!p->near || (u16)(frame - p->near_born) < 8 || (u16)(frame - p->used) > 1) continue;
+        gpu_near_n[5]++;
+        if (memcmp(p->verts + p->vmin, near_mem + p->near_at, p->vn * sizeof(Vert)) && gpu_near_n[6]++ < 8) printf("kh1-near: picture %u: a piece of %u corners is not what the store has\n", frame, p->vn);
+    }
+}
 static void trim_give(void) {
+    unsigned i;
+    if (tp) for (i = 0; i < tp_n; i++) near_let_go(&tp[(tp_head + i) & (TP_PIECES - 1)]);
     free(tp); free(tp_bucket); free(tp_part); free(tp_box); free(tp_tri); free(trim_slot); free(trim_view); free(trim_c);
     tp = NULL; tp_bucket = NULL; tp_part = NULL; tp_box = NULL; tp_tri = NULL; trim_slot = NULL; trim_view = NULL; trim_c = NULL;
-    linearFree(trim_ix[0]); linearFree(trim_ix[1]); trim_ix[0] = trim_ix[1] = NULL;
     tp_head = tp_n = tp_tri_at = tp_part_at = tp_box_at = 0;
 }
 void *kh1_n3ds_keep_alloc(unsigned long n); /* main.c */
+static bool trim_there(void) { return tp != NULL; }
 static bool trim_take(void) {
     if (tp) return true;
     gpu_trim_wrong = getenv("KH1_N3DS_TRIMWRONG") != NULL;
@@ -2217,9 +2390,7 @@ static bool trim_take(void) {
         if (trim_slot) memset(trim_slot, 0, 64 * sizeof *trim_slot);
         if (trim_view) memset(trim_view, 0, 64 * sizeof *trim_view);
         if (trim_c) memset(trim_c, 0, 256 * sizeof *trim_c);
-        /* the textures fill what there is: some that were not drawn for a while make way */
-        { unsigned k, i; for (k = 0; k < 2; k++) for (i = 0; !(trim_ix[k] = linearAlloc(TRIM_IDX * 2)) && i < 24 && evict(false); i++) ; }
-        if (tp && tp_bucket && tp_part && tp_box && tp_tri && trim_slot && trim_view && trim_c && trim_ix[0] && trim_ix[1]) { memset(tp_bucket, 0xFF, TP_BUCKETS * 2); gpu_trim_back = 0; /* (a refusal of these is none of the game's) */ trim_since = frame; printf("kh1-n3ds: trim: room for %lu triangles\n", tp_tris); return true; }
+        if (tp && tp_bucket && tp_part && tp_box && tp_tri && trim_slot && trim_view && trim_c) { memset(tp_bucket, 0xFF, TP_BUCKETS * 2); gpu_trim_back = 0; /* (a refusal of these is none of the game's) */ trim_since = frame; printf("kh1-n3ds: trim: room for %lu triangles\n", tp_tris); return true; }
         trim_give();
     }
     trim_again = frame + 600;
@@ -2242,6 +2413,7 @@ static void trim_drop_oldest(void) {
     u16 *at = &tp_bucket[trim_bucket(o->idx, o->n)];
     while (*at != tp_head) at = &tp[*at].next;
     *at = o->next;
+    near_let_go(o);
     o->live = 0;
     tp_head = (tp_head + 1) & (TP_PIECES - 1);
     tp_n--;
@@ -2324,6 +2496,7 @@ static void trim_work_out(TrimPiece *p) {
     TrimPart *const P = &tp_part[p->part];
     TrimBox *const X = &tp_box[p->box];
     u32 (*T)[2] = &tp_tri[p->tri];
+    { u16 lo = 0xFFFF, hi = 0; for (i = 0; i < p->n * 3u; i++) { if (idx[i] < lo) lo = idx[i]; if (idx[i] > hi) hi = idx[i]; } near_let_go(p); p->vmin = lo; p->vn = (u16)(hi - lo + 1); }
     trim_cut(idx, v, p->n, P, &parts, &slots);
     for (i = 0; i < p->boxes; i++) box_begin(&X[i]);
     for (i = a = 0; i < parts; a += P[i].n * 3u, i++) if (!P[i].two) for (j = 0; j < P[i].n; j++) {
@@ -2387,7 +2560,7 @@ static const TrimPiece *trim_piece(const uint16_t *idx, const Vert *v, unsigned 
     p->idx = idx; p->verts = v; p->n = (u16)n; p->parts = (u16)parts; p->tri = tp_tri_at; p->part = (u16)tp_part_at; p->box = (u16)tp_box_at; p->boxes = (u16)boxes; p->slots = (u8)slots;
     p->pa = (u8)trim_page(idx); p->pb = (u8)trim_page(v);
     p->epoch = kh1_natvb_page_epoch[p->pa] + kh1_natvb_page_epoch[p->pb];
-    p->used = p->freed = (u16)frame; p->live = 1;
+    p->used = p->freed = (u16)frame; p->live = 1; p->near = 0;
     p->sum = trim_sum(idx, v, n);
     p->next = tp_bucket[k]; tp_bucket[k] = (u16)i;
     tp_n++; tp_tri_at += n; tp_part_at += parts; tp_box_at += boxes;
@@ -2479,7 +2652,12 @@ static u16 *trim_fine(const uint16_t *from, unsigned n, const Vert *v, const flo
     return o;
 }
 /* a piece's triangles as they stand in a list (from), those that can show on to o */
-static u16 *trim_go(const TrimPiece *p, const uint16_t *from, const Vert *v, const float *mats, unsigned mlo, unsigned nmat, unsigned cull, u16 *o) {
+static u16 *put_moved(u16 *o, const uint16_t *from, unsigned n, u32 add) { /* n triangles */
+    if (!add) { memcpy(o, from, n * 6); return o + n * 3; }
+    for (; n; n--, from += 3, o += 3) { u32 two; memcpy(&two, from, 4); two = __uadd16(two, add); memcpy(o, &two, 4); o[2] = (u16)(from[2] + add); }
+    return o;
+}
+static u16 *trim_go(const TrimPiece *p, const uint16_t *from, const Vert *v, const float *mats, unsigned mlo, unsigned nmat, unsigned cull, u32 add, u16 *o) {
     const TrimPart *b = &tp_part[p->part], *const first = b, *const end = b + p->parts;
     const TrimBox *const X = &tp_box[p->box];
     const u32 *T = tp_tri[p->tri];
@@ -2490,12 +2668,12 @@ static u16 *trim_go(const TrimPiece *p, const uint16_t *from, const Vert *v, con
         bool fine;
         gpu_trim_why[5][0]++;
         if (b->two) {
-            if ((gpu_trim_fine & 1) && trim_deep == 0) o = trim_fine(from, n, v, mats, mlo, nmat, cull, o);
-            else { memcpy(o, from, n * 6); o += n * 3; }
+            if ((gpu_trim_fine & 1) && trim_deep == 0 && !add) o = trim_fine(from, n, v, mats, mlo, nmat, cull, o);
+            else o = put_moved(o, from, n, add);
             gpu_trim_why[3][0] += n;
             continue;
         }
-        if (b->mi < mlo || b->mi >= nmat) { memcpy(o, from, n * 6); o += n * 3; gpu_trim_why[3][1] += n; continue; }
+        if (b->mi < mlo || b->mi >= nmat) { o = put_moved(o, from, n, add); gpu_trim_why[3][1] += n; continue; }
         s = &trim_slot[b->slot];
         if (s->go != go) {
             const float *m = mats + ((int)b->mi - (int)mlo) * 16;
@@ -2523,7 +2701,7 @@ static u16 *trim_go(const TrimPiece *p, const uint16_t *from, const Vert *v, con
         if (p->boxes > p->slots && n > 5 && trim_box(&X[p->slots + (unsigned)(b - first)], s->w, mats + ((int)b->mi - (int)mlo) * 16, &fine) == 2) { gpu_trim_n[3] += n; continue; }
         {
             u16 *const was = o;
-            if (!s->how) { memcpy(o, from, n * 6); o += n * 3; }
+            if (!s->how) o = put_moved(o, from, n, add);
             else { /* how far before its plane the eye is, x 32767 x sc: each sum is below 2^31; what rounding can make of it is below 2^17 */
                 const u32 e0 = s->e0, e1 = s->e1;
                 const s32 least = s->least;
@@ -2532,16 +2710,17 @@ static u16 *trim_go(const TrimPiece *p, const uint16_t *from, const Vert *v, con
                 while (x != xe) {
                     const u32 t0 = x[0], t1 = x[1];
                     u32 two;
-                    const u16 one = f[2];
+                    const u16 one = (u16)(f[2] + add);
                     const s32 d = __smlad((int32_t)t1, (int32_t)e1, __smuad((int32_t)t0, (int32_t)e0));
                     memcpy(&two, f, 4);
+                    two = __uadd16(two, add);
                     x += 2; f += 3;
                     memcpy(o, &two, 4); o[2] = one;
                     if (d <= least) o += 3;
                 }
                 gpu_trim_n[4] += n - (unsigned)(o - was) / 3;
             }
-            if (fine && o != was && (gpu_trim_fine & 2) && trim_deep == 0) o = trim_fine(was, (unsigned)(o - was) / 3, v, mats, mlo, nmat, cull, was);
+            if (fine && o != was && (gpu_trim_fine & 2) && trim_deep == 0 && !add) o = trim_fine(was, (unsigned)(o - was) / 3, v, mats, mlo, nmat, cull, was);
         }
     }
     return o;
@@ -2580,42 +2759,79 @@ static void trim_prove(const Kf3Draw *d, const float *mats, unsigned mlo, const 
     if (w != o) printf("kh1-trim: picture %u: the list is not in its order\n", frame);
 }
 /* the list without them, its length; ~0 if it is to be drawn as before */
+static bool near_drawn; /* the last list names corners in the chip's memory */
+static struct { const uint16_t *idx; const Vert *v; u32 n; } near_ask[256];
+static unsigned near_asked;
+static TrimPiece *near_known(const uint16_t *idx, const Vert *v, unsigned n) {
+    unsigned i;
+    for (i = tp_bucket[trim_bucket(idx, n)]; i != TP_NONE; i = tp[i].next) if (tp[i].idx == idx && tp[i].n == n && tp[i].verts == v) return &tp[i];
+    return NULL;
+}
+static bool near_there(const TrimPiece *p) { return p->near && p->near_born != (u16)frame; } /* (copied as the next picture begins) */
+static u32 near_add(const TrimPiece *p, unsigned first) { return (u32)(u16)(p->near_at - p->vmin - first) * 0x10001u; } /* first: what the list adds to the piece's own numbers */
 static unsigned trim(const Kf3Draw *d, const float *mats, unsigned mlo, const Vert *v, const uint16_t *idx, u32 list, u16 **to) {
     const u64 t0 = svcGetSystemTick();
     u16 *o, *o0;
     unsigned at = 0, body = 0;
+    bool near = false;
+    near_drawn = false;
     if (!trim_take()) return ~0u;
-    if (trim_at + d->nv + 3 > TRIM_IDX) { gpu_trim_n[6]++; return ~0u; }
+    if (spare_at + (d->nv * 2 + 6 + 31) / 32 > spare_end) { gpu_trim_n[6]++; return ~0u; } /* (each triangle is written down before it is known to stay: room for one more) */
     if (!(trim_tag += 0x10000)) { memset(trim_c, 0, 256 * sizeof *trim_c); memset(trim_view, 0, 64 * sizeof *trim_view); trim_tag = 0x10000; }
     trim_hx = off[cur_tgt].pw * 16.0f; trim_hy = off[cur_tgt].ph * 16.0f;
     trim_deep = eyes ? eye_far : 0;
     if (zoomed || trim_hx * trim_hy > 26e6f) return ~0u; /* (no larger target has so many triangles; the surfaces below stay under 2^31) */
-    o = o0 = trim_ix[frame & 1] + trim_at;
+    o = o0 = (u16 *)(void *)spare_at;
     if (list) { /* run for run */
-        const u32 *t = (const u32 *)(const void *)(idx + ((d->nv + 1u) & ~1u));
+        const u32 *const t0_ = (const u32 *)(const void *)(idx + ((d->nv + 1u) & ~1u)), *t = t0_;
+        static struct { u16 *o; u32 add; } was[256]; /* what was written as near, in case a later piece is not */
+        unsigned k, runs = 0, units = 0;
+        near_asked = 0;
+        near = near_now && near_mem;
         for (; at < d->nv; t += 2) {
             const uint16_t *own = (const uint16_t *)t[0];
             const unsigned n = t[1];
             const TrimPiece *p = NULL;
             if (!n || n % 3 || at + n > d->nv) { gpu_trim_why[1][0]++; gpu_trim_why[1][1] += d->nv / 3; return ~0u; } /* (never seen: not a table) */
-            if (n >= 9) p = trim_piece(own, v + ((int)idx[at] - (int)own[0]), n / 3);
-            if (p) o = trim_go(p, idx + at, v, mats, mlo, d->nmat, d->cull, o);
-            else { memcpy(o, idx + at, n * 2); o += n; }
+            if (n >= (near_mem ? 3u : 9u)) p = trim_piece(own, v + ((int)idx[at] - (int)own[0]), n / 3);
+            if (near_now && near_mem && near_asked < 256) {
+                if (!p) near_asked = 256; /* (one that is not known: never all of them) */
+                else if (!p->near) { near_ask[near_asked].idx = own; near_ask[near_asked].v = p->verts; near_ask[near_asked++].n = n / 3; units += near_units_of(p); }
+            }
+            if (near && (!p || !near_there(p) || runs == 256)) { /* not all of them are: those written so far as the store has them */
+                near = false;
+                for (k = 0; k < runs; k++) { u16 *q = was[k].o, *const e = k + 1 < runs ? was[k + 1].o : o; for (; q < e; q++) *q = (u16)(*q - was[k].add); }
+            }
+            {
+                const u32 add = near ? near_add(p, (unsigned)(idx[at] - own[0])) : 0;
+                if (near) { was[runs].o = o; was[runs++].add = add; }
+                if (p) o = trim_go(p, idx + at, v, mats, mlo, d->nmat, d->cull, add, o);
+                else { memcpy(o, idx + at, n * 2); o += n; }
+            }
             at += n;
+        }
+        if (near_asked && near_asked < 256) {
+            if (units > near_free) near_sweep();
+            if (units <= near_free && near_jobs + near_asked <= 96) for (k = 0; k < near_asked; k++) { TrimPiece *p = near_known(near_ask[k].idx, near_ask[k].v, near_ask[k].n); if (p && !near_take(p)) { gpu_near_n[4]++; break; } }
+            else gpu_near_n[4]++;
         }
     } else {
         const TrimPiece *p;
         if (d->nmat - mlo > 1) { body = 1; if (!gpu_trim_bodies) return ~0u; }
         p = d->nv / 3 <= 0xFFFF ? trim_piece(idx, v, d->nv / 3) : NULL;
         if (!p) return ~0u;
-        o = trim_go(p, idx, v, mats, mlo, d->nmat, d->cull, o);
+        near = near_now && near_mem && near_there(p);
+        if (near_now && near_mem && !p->near) { if (near_units_of(p) > near_free) near_sweep(); if (!near_take((TrimPiece *)(uintptr_t)p)) gpu_near_n[4]++; }
+        o = trim_go(p, idx, v, mats, mlo, d->nmat, d->cull, near ? near_add(p, 0) : 0, o);
     }
-    if (trim_check) trim_prove(d, mats, mlo, v, idx, o0, o, list);
-    if ((unsigned)(o - o0) != d->nv) trim_at += (unsigned)(o - o0); /* (all of them stay: its own list is drawn, and this place is the next one's) */
+    near_drawn = near;
+    gpu_near_n[near ? 0 : 1] += (unsigned)(o - o0);
+    if (trim_check && !near) trim_prove(d, mats, mlo, v, idx, o0, o, list);
+    if (near || (unsigned)(o - o0) != d->nv) spare_at += ((unsigned)(o - o0) * 2 + 31) / 32; /* (all of them stay: its own list is drawn, and this place is the next one's) */
     trim_out += (d->nv - (unsigned)(o - o0)) / 3;
     gpu_trim_n[1]++; gpu_trim_n[2] += d->nv / 3;
     { const unsigned us = (unsigned)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000)); gpu_trim_n[7] += us; gpu_trim_kind[body][0]++; gpu_trim_kind[body][1] += d->nv / 3; gpu_trim_kind[body][2] += (d->nv - (unsigned)(o - o0)) / 3; gpu_trim_kind[body][3] += us; }
-    *to = (unsigned)(o - o0) != d->nv ? o0 : (u16 *)(uintptr_t)idx;
+    *to = near || (unsigned)(o - o0) != d->nv ? o0 : (u16 *)(uintptr_t)idx;
     return (unsigned)(o - o0);
 }
 
@@ -2864,7 +3080,8 @@ static void corners_count(const Kf3Draw *d, const uint16_t *idx) {
 static void kept(const Kf3Draw *d, int pal, const float *mats, unsigned mlo, const void *verts, const uint16_t *idx) {
     const PartList *parts;
     const Known *kn;
-    unsigned i;
+    unsigned i, few_n = ~0u;
+    u16 *few = NULL;
     int sp;
     if (d->stride == KH1_VTX_SKP) {
         if (!ready(d, pal, NULL)) return;
@@ -2906,15 +3123,17 @@ static void kept(const Kf3Draw *d, int pal, const float *mats, unsigned mlo, con
     }
     if (sp) gpu_stats.shorts += d->nv / 3;
     kh1_n3ds_phase = 7;
-    feed(verts);
+    near_drawn = false;
+    if (trim_now && d->nv >= TRIM_MIN && !gpu_trying && !gpu_trial) few_n = trim(d, mats, mlo, verts, idx, kept_list, &few);
+    else gpu_near_n[2] += d->nv;
+    feed(near_drawn && few_n != ~0u ? near_mem : verts);
     if (sp) use(&short_prog[sp]);
     else use(d->vert >= KF3_VERT_MAP && d->vert < KF3_VERT_MAP + 7 ? &map_prog : &prog); /* (a map piece's fog and scroll are the chip's) */
     parts = kept_list && gpu_parts && !gpu_trying && d->nv >= PART ? parts_of(d, kept_list, verts, idx) : NULL;
     if (parts && !(parts->n && parts->mi >= mlo && parts->mi < d->nmat)) parts = NULL;
     if (trim_now && d->nv < TRIM_MIN) { gpu_trim_why[0][0]++; gpu_trim_why[0][1] += d->nv / 3; }
-    if (trim_now && d->nv >= TRIM_MIN && !gpu_trying && !gpu_trial) {
-        u16 *few;
-        const unsigned n = trim(d, mats, mlo, verts, idx, kept_list, &few);
+    {
+        const unsigned n = few_n;
         if (n != ~0u) {
             if (n && !list_room()) { left_out(d, "the command list is full"); return; }
             if (n) { C3D_DrawElements(GPU_TRIANGLES, (int)n, C3D_UNSIGNED_SHORT, few); gpu_stats.batches++; }
@@ -3294,25 +3513,25 @@ static void show_overlay(void) {
 
 #include "scenemenu.h"
 static void chip_done(void);
-/* What a triangle costs this chip, asked of the chip itself, once, on the title screen (2026-12-30).  On the console the short programs saved nothing, so
- * it is not the program's length: is it the corners named (then strips would halve it), the triangles, or where the corners lie?  4,096 triangles twice
- * over in a picture, in several ways, nothing of them seen (beside the picture, or with every write off), against pictures without; the answer in the log
- * and in probe1.txt, which also keeps it from being asked again, whatever becomes of it */
-#define PROBE_FILE "sdmc:/3ds/kh1/probe1.txt"
-enum { P_NONE, P_LIST, P_GRID, P_STRIP, P_VRAM, P_DOTS, P_DOTSTRIP, P_WIDE, P_AWAY, P_WAYS };
-static const char *const probe_name[P_WAYS] = { "nothing", "beside, no corner shared", "beside, shared", "beside, strips", "beside, shared, in the chip's memory", "dots", "dots, strips", "over the picture", "turned away" };
+/* What a corner costs this chip, asked of the chip itself, once, on the title screen.  2026-12-30 (probe1.txt, the owner's console, 8,192 triangles): none
+ * sharing a corner 2.22 ms, shared 0.77, strips the same, shared and in the chip's memory 0.49; over the picture 1.84, turned away 1.88.  So it is corners, and
+ * 0.09 us each; in the game one costs about 0.49 (2,598 reports: 0.76 ms for 1,000 triangles, 1.56 corners each).  Why?  2027-01-02 (probe3.txt): the same
+ * grid with its corners strewn over 1 MiB, as the game's store has them, there and in the chip's memory; the long program; both ways of turning away.
+ * 4,096 triangles twice over in a picture, against pictures without.  Only where probe3.txt says "ask" (the owner's card), and the answer replaces that */
+#define PROBE_FILE "sdmc:/3ds/kh1/probe3.txt"
+enum { P_NONE, P_GRID, P_FAR, P_FARNEAR, P_LONG, P_LONGFAR, P_LONGNEAR, P_WIDE, P_CCW, P_CW, P_WAYS };
+#define P_ROOM 32768u /* places for the strewn ones */
+static const char *const probe_name[P_WAYS] = { "nothing", "tidy", "strewn", "strewn, the chip's memory", "tidy, long program", "strewn, long", "strewn, long, the chip's memory", "over the picture", "turned away one way", "the other" };
 static struct {
-    int state; /* 0 not asked yet, 1 at it, 2 over */
+    int state; /* 0 not asked yet, 1 at it, 2 over, 3 its places still read */
     unsigned shown, at, was;
     float ms[P_WAYS]; unsigned n[P_WAYS];
-    Vert *grid, *dots, *wide, *apart; void *vram; u16 *list, *line, *each; unsigned nline;
+    Vert *grid, *wide, *far_, *near_; u16 *list, *lost;
 } probe_;
 static void probe_free(void) {
-    void *p[] = { probe_.grid, probe_.dots, probe_.wide, probe_.apart, probe_.list, probe_.line, probe_.each };
-    unsigned i;
-    for (i = 0; i < 7; i++) if (p[i]) linearFree(p[i]);
-    if (probe_.vram) vramFree(probe_.vram);
-    probe_.grid = probe_.dots = probe_.wide = probe_.apart = NULL; probe_.vram = NULL; probe_.list = probe_.line = probe_.each = NULL;
+    linearFree(probe_.grid); linearFree(probe_.wide); linearFree(probe_.far_); linearFree(probe_.list); linearFree(probe_.lost);
+    if (probe_.near_) vramFree(probe_.near_);
+    probe_.grid = probe_.wide = probe_.far_ = probe_.near_ = NULL; probe_.list = probe_.lost = NULL;
 }
 static Vert *probe_grid(float x0, float y0, float w, float h) {
     Vert *v = linearAlloc(65 * 33 * sizeof *v);
@@ -3320,50 +3539,66 @@ static Vert *probe_grid(float x0, float y0, float w, float h) {
     if (v) for (y = 0; y < 33; y++) for (x = 0; x < 65; x++) v[y * 65 + x] = (Vert){ x0 + w * (float)x / 64, y0 + h * (float)y / 32, 0.5f, 0, 0, 1, { 255, 255, 255, 255 }, 0, 0, { 0, 0 } };
     return v;
 }
+static bool probe_ask(void) { /* does the card say so */
+    char s[700];
+    size_t k;
+    FILE *f;
+    kh1_n3ds_card(CARD_LOG); /* (one at a time at the card, disc.c) */
+    f = fopen(PROBE_FILE, "r");
+    k = f ? fread(s, 1, sizeof s - 1, f) : 0;
+    if (f) fclose(f);
+    kh1_n3ds_card(0);
+    if (!k) return false;
+    s[k] = 0;
+    if (!memcmp(s, "ask", 3)) return true;
+    printf("kh1-n3ds: the chip was asked before: %s\n", s);
+    return false;
+}
+static void probe_say(const char *s) { FILE *f; kh1_n3ds_card(CARD_LOG); if ((f = fopen(PROBE_FILE, "w"))) { fputs(s, f); fclose(f); } kh1_n3ds_card(0); }
 static bool probe_make(void) {
-    unsigned x, y, i, n = 0;
-    FILE *f = fopen(PROBE_FILE, "r");
-    if (f) { char s[600]; size_t k = fread(s, 1, sizeof s - 1, f); fclose(f); s[k] = 0; printf("kh1-n3ds: the chip was asked before: %s\n", s); return false; }
-    if (!(f = fopen(PROBE_FILE, "w"))) return false;
-    fputs("begun, and never ended", f);
-    fclose(f);
-    probe_.grid = probe_grid(1.5f, -0.5f, 1, 1); probe_.dots = probe_grid(-0.05f, -0.05f, 0.1f, 0.1f); probe_.wide = probe_grid(-1, -1, 2, 2);
-    probe_.apart = linearAlloc(4096 * 3 * sizeof(Vert)); probe_.vram = vramAlloc(65 * 33 * sizeof(Vert) + 32);
-    probe_.list = linearAlloc(4096 * 3 * 2); probe_.each = linearAlloc(4096 * 3 * 2); probe_.line = linearAlloc(32 * 134 * 2);
-    if (!probe_.grid || !probe_.dots || !probe_.wide || !probe_.apart || !probe_.vram || !probe_.list || !probe_.each || !probe_.line) { probe_free(); remove(PROBE_FILE); return false; }
-    for (y = 0; y < 32; y++) {
-        if (y) { probe_.line[n] = probe_.line[n - 1]; n++; probe_.line[n++] = (u16)(y * 65); }
-        for (x = 0; x < 65; x++) { probe_.line[n++] = (u16)(y * 65 + x); probe_.line[n++] = (u16)(y * 65 + 65 + x); }
-        for (x = 0; x < 64; x++) {
-            u16 *l = probe_.list + (y * 64 + x) * 6, a = (u16)(y * 65 + x);
-            l[0] = a; l[1] = (u16)(a + 1); l[2] = (u16)(a + 65); l[3] = (u16)(a + 65); l[4] = (u16)(a + 1); l[5] = (u16)(a + 66);
-        }
+    static u16 to[65 * 33];
+    unsigned x, y, i;
+    u32 r = 12345;
+    u8 *used;
+    probe_say("begun, and never ended"); /* (whatever becomes of it, it is not asked again) */
+    probe_.grid = probe_grid(1.5f, -0.5f, 1, 1); probe_.wide = probe_grid(-1, -1, 2, 2);
+    probe_.far_ = linearAlloc(P_ROOM * sizeof(Vert)); probe_.near_ = vramAlloc(P_ROOM * sizeof(Vert));
+    probe_.list = linearAlloc(4096 * 3 * 2); probe_.lost = linearAlloc(4096 * 3 * 2);
+    used = calloc(P_ROOM, 1);
+    if (!probe_.grid || !probe_.wide || !probe_.far_ || !probe_.near_ || !probe_.list || !probe_.lost || !used) { free(used); probe_free(); probe_say("ask"); return false; }
+    for (i = 0; i < 65 * 33; i++) { do { r = r * 1103515245u + 12345u; x = r >> 16 & (P_ROOM - 1); } while (used[x]); used[x] = 1; to[i] = (u16)x; }
+    free(used);
+    memset(probe_.far_, 0, P_ROOM * sizeof(Vert));
+    for (i = 0; i < 65 * 33; i++) probe_.far_[to[i]] = probe_.grid[i];
+    for (y = 0; y < 32; y++) for (x = 0; x < 64; x++) {
+        u16 *l = probe_.list + (y * 64 + x) * 6, a = (u16)(y * 65 + x);
+        l[0] = a; l[1] = (u16)(a + 1); l[2] = (u16)(a + 65); l[3] = (u16)(a + 65); l[4] = (u16)(a + 1); l[5] = (u16)(a + 66);
     }
-    probe_.nline = n;
-    for (i = 0; i < 4096 * 3; i++) { probe_.apart[i] = probe_.grid[probe_.list[i]]; probe_.each[i] = (u16)i; }
-    GSPGPU_FlushDataCache(probe_.grid, 65 * 33 * sizeof(Vert)); GSPGPU_FlushDataCache(probe_.dots, 65 * 33 * sizeof(Vert)); GSPGPU_FlushDataCache(probe_.wide, 65 * 33 * sizeof(Vert));
-    GSPGPU_FlushDataCache(probe_.apart, 4096 * 3 * sizeof(Vert)); GSPGPU_FlushDataCache(probe_.list, 4096 * 6); GSPGPU_FlushDataCache(probe_.each, 4096 * 6); GSPGPU_FlushDataCache(probe_.line, n * 2);
+    for (i = 0; i < 4096 * 3; i++) probe_.lost[i] = to[probe_.list[i]];
+    GSPGPU_FlushDataCache(probe_.grid, 65 * 33 * sizeof(Vert)); GSPGPU_FlushDataCache(probe_.wide, 65 * 33 * sizeof(Vert)); GSPGPU_FlushDataCache(probe_.far_, P_ROOM * sizeof(Vert));
+    GSPGPU_FlushDataCache(probe_.list, 4096 * 6); GSPGPU_FlushDataCache(probe_.lost, 4096 * 6);
     return true;
 }
 /* as a picture ends, its own drawing done */
 static void probe_draw(void) {
     static const float m[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
     const Vert *v;
-    unsigned k;
+    bool lost_;
+    unsigned k, w;
     if (probe_.state != 1 || !list_room()) return;
-    probe_.at = probe_.shown++ % P_WAYS;
-    if (probe_.at == P_NONE) return;
-    if (probe_.shown <= P_WAYS) C3D_SyncTextureCopy((u32 *)probe_.grid, 0, probe_.vram, 0, (65 * 33 * sizeof(Vert) + 15) & ~15u, GX_TRANSFER_RAW_COPY(1));
-    v = probe_.at == P_LIST ? probe_.apart : probe_.at == P_VRAM ? probe_.vram : probe_.at == P_DOTS || probe_.at == P_DOTSTRIP ? probe_.dots : probe_.at == P_WIDE || probe_.at == P_AWAY ? probe_.wide : probe_.grid;
+    w = probe_.at = probe_.shown++ % P_WAYS;
+    if (w == P_NONE) return;
+    if (probe_.shown <= P_WAYS) C3D_SyncTextureCopy((u32 *)probe_.far_, 0, (u32 *)probe_.near_, 0, P_ROOM * sizeof(Vert), GX_TRANSFER_RAW_COPY(1));
+    lost_ = w == P_FAR || w == P_FARNEAR || w == P_LONGFAR || w == P_LONGNEAR;
+    v = w == P_FARNEAR || w == P_LONGNEAR ? probe_.near_ : lost_ ? probe_.far_ : w >= P_WIDE ? probe_.wide : probe_.grid;
     plain_state();
     C3D_DepthTest(false, GPU_NEVER, 0);
-    if (probe_.at == P_AWAY) C3D_CullFace(GPU_CULL_BACK_CCW);
+    if (w == P_CCW) C3D_CullFace(GPU_CULL_BACK_CCW);
+    if (w == P_CW) C3D_CullFace(GPU_CULL_FRONT_CCW);
     matrix(0, m);
-    use(&short_prog[SHORT_V]);
+    use(w == P_LONG || w == P_LONGFAR || w == P_LONGNEAR ? &prog : &short_prog[SHORT_V]);
     corners(v, 32, 4, 0x3210, NULL, 0, 0, 0);
-    for (k = 0; k < 2; k++)
-        if (probe_.at == P_STRIP || probe_.at == P_DOTSTRIP) strip((int)probe_.nline, probe_.line);
-        else C3D_DrawElements(GPU_TRIANGLES, 4096 * 3, C3D_UNSIGNED_SHORT, probe_.at == P_LIST ? probe_.each : probe_.list);
+    for (k = 0; k < 2; k++) C3D_DrawElements(GPU_TRIANGLES, 4096 * 3, C3D_UNSIGNED_SHORT, lost_ ? probe_.lost : probe_.list);
     C3D_CullFace(GPU_CULL_NONE);
     last_ok = false;
     bound = NULL;
@@ -3372,9 +3607,9 @@ static void probe_draw(void) {
 static void probe_step(void) {
     extern bool kh1_title_now(void);
     static unsigned quiet;
-    static int asked = -1; /* KH1_N3DS_PROBE=1: not on every player's console */
+    static int asked = -1;
     const bool title = kh1_title_now();
-    if (asked < 0) asked = getenv("KH1_N3DS_PROBE") != NULL;
+    if (asked < 0) asked = probe_ask();
     if (!asked) return;
     if (probe_.state == 0) { if (!title) { if (quiet) probe_.state = 2; } else if (++quiet > 240 && list_room()) { probe_.state = probe_make() ? 1 : 2; probe_.was = P_WAYS; } return; }
     if (probe_.state != 1) return;
@@ -3383,15 +3618,14 @@ static void probe_step(void) {
     if (title && probe_.shown < P_WAYS * 13) return;
     probe_.state = 3; /* (its places are read by two pictures yet) */
     probe_.was = 0;
-    if (probe_.n[P_AWAY] < 6) remove(PROBE_FILE); /* (the title was left: another time) */
+    if (probe_.n[P_CW] < 6) probe_say("ask"); /* (the title was left: another time) */
     else {
-        char s[600];
+        char s[700];
         unsigned i, n = 0;
         const float none = probe_.ms[0] / (float)probe_.n[0];
-        FILE *f = fopen(PROBE_FILE, "w");
         for (i = 0; i < P_WAYS && n < sizeof s; i++) n += (unsigned)snprintf(s + n, sizeof s - n, i ? "; %s %.2f" : "%s %.2f ms", probe_name[i], i ? probe_.ms[i] / (float)probe_.n[i] - none : none);
         printf("kh1-n3ds: the chip asked, 8192 triangles, ms more than the picture alone: %s (%u pictures each)\n", s, probe_.n[1]);
-        if (f) { fputs(s, f); fclose(f); }
+        probe_say(s);
     }
 }
 
@@ -3496,7 +3730,6 @@ void gpu_frame_end(bool show, u32 shade) {
     over_tgt = -1;
     film = NULL;
     GSPGPU_FlushDataCache(vb, vn * sizeof(Vert));
-    if (trim_at) GSPGPU_FlushDataCache(trim_ix[frame & 1], trim_at * 2);
     if (ring) GSPGPU_FlushDataCache(ring, (u32)((u8 *)(spare_at > spare ? spare_at : spare) - (u8 *)ring)); /* the vertices, the joined draws' indices, the cut runs: one call */
     ring = NULL;
     spare = spare_at = spare_end = NULL;
