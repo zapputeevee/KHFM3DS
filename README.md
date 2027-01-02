@@ -2,7 +2,7 @@
 
 An unofficial fan port of **Kingdom Hearts Final Mix** (PS2) to the New Nintendo 3DS. Beta.
 
-**Download: [Beta 3.1 (build 59.1)](https://github.com/zapputeevee/KHFM3DS/releases/tag/v0.3.1-beta.3).** Please do not use Beta 1 any more: it can stand still for good in the last fight.
+**Download: [Beta 4 (build 64)](https://github.com/zapputeevee/KHFM3DS/releases/tag/v0.4.0-beta.4).** Please do not use Beta 1 any more: it can stand still for good in the last fight.
 
 It is not made, approved or supported by Disney or Square Enix. Kingdom Hearts, its name, its logo and everything in the game belong to them.
 
