@@ -2,9 +2,48 @@
 
 An unofficial fan port of **Kingdom Hearts Final Mix** (PS2) to the New Nintendo 3DS. Beta.
 
-**Download: [Beta 4 (build 64)](https://github.com/zapputeevee/KHFM3DS/releases/tag/v0.4.0-beta.4).** Please do not use Beta 1 any more: it can stand still for good in the last fight.
+## Install
 
-It is not made, approved or supported by Disney or Square Enix. Kingdom Hearts, its name, its logo and everything in the game belong to them.
+**You do not need to build anything.** The finished game file is ready to install; you only add your own copy of the game.
+
+<img src="docs/install-beta-4.png" width="220" align="right" alt="QR code that installs Beta 4 with FBI">
+
+**1. Scan.** On your New 3DS, open **FBI**, choose *Remote Install*, then *Scan QR Code*, and point the camera at the code on this page.
+
+**2. Start it once.** *Kingdom Hearts Final Mix 3D* is now on your HOME Menu. It says that the disc image is missing and makes the folder for it.
+
+**3. Add your game.** Copy your own disc image to the SD card, into the folders `3ds` and `kh1`, named exactly `kh1.iso`:
+
+```
+SD card
+└── 3ds
+    └── kh1
+        └── kh1.iso
+```
+
+That's all. Start it again and play.
+
+No camera or Wi-Fi? Download [kh1-3ds.cia](https://github.com/zapputeevee/KHFM3DS/releases/download/v0.4.0-beta.4/kh1-3ds.cia), copy it to the SD card and install it with FBI from there.
+
+**Before you start, you need:**
+
+- a **New** 3DS, New 3DS XL or New 2DS XL with [Luma3DS](https://github.com/LumaTeam/Luma3DS) and FBI (the old 3DS and 2DS do not work)
+- your own **Kingdom Hearts Final Mix for the PS2** (Japan, SLPS-25198) as an `.iso`. To play in English, apply the English fan patch to it on a computer first
+- about 5 GB free on the SD card
+
+**If it does not start,** read the lower screen; it says what is wrong:
+
+| It says | Do this |
+|---|---|
+| Your disc image is missing | Check the folder and the name. Windows hides file endings, so the file may really be called `kh1.iso.iso` |
+| This is not a disc image | It may still be packed (.zip, .7z, .chd). Unpack it first |
+| The disc image is cut short | Copy the whole image to the SD card again |
+| This disc image does not work | It is another game or version. Needed is Final Mix for the PS2, not the Western or an HD version |
+| This version is not known | Press **A** to try it, and please tell us the number it shows |
+
+Updating? Install the new file over the old one. Your saves stay. This is [Beta 4 (build 64)](https://github.com/zapputeevee/KHFM3DS/releases/tag/v0.4.0-beta.4); please do not use Beta 1 any more, it can stand still for good in the last fight.
+
+This port is not made, approved or supported by Disney or Square Enix. Kingdom Hearts, its name, its logo and everything in the game belong to them.
 
 ## No game data
 
@@ -26,18 +65,13 @@ for one, and do not post one, or files made from one, in the issues.
 
 ## Playing
 
-1. You need a New model with [Luma3DS](https://github.com/LumaTeam/Luma3DS) and about 5 GB free on the SD card.
-2. Make a disc image of your own game. For English, apply the English fan patch to it on a computer first. The port reads the language from the
-   image and patches nothing itself.
-3. Copy it to the SD card as `/3ds/kh1/kh1.iso`.
-4. Install `kh1-3ds.cia` with FBI and start *Kingdom Hearts Final Mix 3D* from the HOME Menu.
+START during a scene opens a pause menu with *Skip Scene*. Saves are in `/3ds/kh1/mc0/`: copy that folder now and then. The port reads the
+language from your image and patches nothing itself.
 
 ### In the emulator Azahar
 
 Our tests run in Azahar 2127.1. Turn on *Enable New 3DS mode* in its settings, install `kh1-3ds.cia` with *File > Install CIA*, and put the image on the
 emulator's own SD card: *File > Open Azahar Folder*, then `sdmc/3ds/kh1/kh1.iso`. The films are left out there. The log is beside the image.
-
-START during a scene opens a pause menu with *Skip Scene*. Saves are in `/3ds/kh1/mc0/`: copy that folder now and then.
 
 ## Reporting a problem
 
@@ -50,7 +84,9 @@ Say where you were and what you were doing. **Before starting the game again**, 
 If you have started the game again already, the log you want is `log_1_ago.txt`. Please do not post `report_*`, `shot_*` or `freeze.bin`: they are
 made from the game's pictures and models.
 
-## Building
+## Building it yourself
+
+Only for people who want to change the port. To play, use [Install](#install) above.
 
 You need Python 3.11 or later, git, make, Docker (with about 4 GB of memory for it) and your own disc image. Docker fetches the compiler, and
 `debian:trixie-slim` for the packing.
