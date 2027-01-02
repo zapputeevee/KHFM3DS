@@ -1409,16 +1409,38 @@ static void heap_less(void) {
  * texels past their arena) took the heap to its last block, and the next to ask ended the game (console, build 39: the Gummi flight's first picture).
  * A request that finds nothing gets it; while it is gone the kept things are refused, which makes them shrink, until it can be set aside again.
  * (Builds 42 and 43 asked for 512 KiB free in one piece at every copy: after the flight the heap was in smaller pieces, 3 MiB of them, and in
- * Wonderland every small copy was refused for the rest of the session: the owner's log, 29,000 times) */
-static void *spare;
+ * Wonderland every small copy was refused for the rest of the session: the owner's log, 29,000 times)
+ * Nor 256 KiB in one piece, always: with 1.9 MiB free and none of it that long, all that is kept was given up and refused for 5,000 pictures, 100,000
+ * times, until the next area (the emulator with 2.5 MiB less, nine runs in sixteen of builds 54 to 60; the Gummi flight up to a fifth slower).  So when the
+ * kept things have shrunk to nothing and it still cannot be had, blocks of 64 KiB do, two at least: what the game cannot go on without is no longer than
+ * that.  The long one again as soon as there is room */
+#define SPARE_BIT (64u << 10)
+static void *spare, *spare_bit[4];
 static size_t spare_n;
+static unsigned spare_bits, spare_short, spare_look; /* blocks there; refusals one after the other; asks since the long one was last looked for */
 static LightLock spare_lock;
 static bool spare_on;
 static bool spare_set(void) { /* (under the lock) */
     static const u32 size[3] = { 512u << 10, 384u << 10, 256u << 10 };
     unsigned i;
-    for (i = 0; !spare && i < 3; i++) if ((spare = __real_malloc(size[i]))) spare_n = size[i];
-    return spare != NULL;
+    if (spare) return true;
+    if (spare_bits < 2 || ++spare_look >= 1024) { /* (each look is three walks through the free pieces) */
+        spare_look = 0;
+        for (i = 0; !spare && i < 3; i++) if ((spare = __real_malloc(size[i]))) spare_n = size[i];
+        if (spare) {
+            if (spare_bits) printf("kh1-n3ds: heap: set aside in one piece again, %u KiB\n", (unsigned)(spare_n >> 10));
+            while (spare_bits) free(spare_bit[--spare_bits]);
+            spare_short = 0;
+            return true;
+        }
+    }
+    if (spare_bits >= 2) return true;
+    if (++spare_short < 300) return false; /* (two small copies go at every refusal, there are 256: then there is no more to come) */
+    while (spare_bits < 4 && (spare_bit[spare_bits] = __real_malloc(SPARE_BIT))) spare_bits++;
+    if (spare_bits < 2) return false;
+    spare_short = 0;
+    printf("kh1-n3ds: heap: no long piece for the block set aside: %u of 64 KiB instead\n", spare_bits);
+    return true;
 }
 static void spare_start(void) { LightLock_Init(&spare_lock); spare_on = true; spare_set(); }
 static void *spare_give(size_t n) {
@@ -1430,6 +1452,10 @@ static void *spare_give(size_t n) {
         spare = NULL;
         p = __real_malloc(n);
         printf("kh1-n3ds: heap: the block set aside is opened for %u KiB: %s\n", (unsigned)(n >> 10), p ? "taken" : "gone");
+    } else if (!spare && spare_bits && n <= SPARE_BIT) {
+        free(spare_bit[--spare_bits]);
+        p = __real_malloc(n);
+        printf("kh1-n3ds: heap: a block of 64 KiB set aside is opened for %u KiB: %s, %u left\n", (unsigned)(n >> 10), p ? "taken" : "gone", spare_bits);
     }
     LightLock_Unlock(&spare_lock);
     return p;

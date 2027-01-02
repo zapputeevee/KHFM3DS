@@ -2182,6 +2182,7 @@ static void trim_give(void) {
     linearFree(trim_ix[0]); linearFree(trim_ix[1]); trim_ix[0] = trim_ix[1] = NULL;
     tp_head = tp_n = tp_tri_at = tp_part_at = 0;
 }
+void *kh1_n3ds_keep_alloc(unsigned long n); /* main.c */
 static bool trim_take(void) {
     if (tp) return true;
     gpu_trim_wrong = getenv("KH1_N3DS_TRIMWRONG") != NULL;
@@ -2189,7 +2190,10 @@ static bool trim_take(void) {
     if ((int)(frame - trim_again) < 0) return false;
     for (tp_tris = 49152; tp_tris >= 24576; tp_tris /= 2) {
         tp_parts = tp_tris / 8;
-        tp = calloc(TP_PIECES, sizeof *tp); tp_bucket = malloc(TP_BUCKETS * 2); tp_part = malloc(tp_parts * sizeof *tp_part); tp_tri = malloc(tp_tris * 8); trim_view = calloc(64, sizeof *trim_view);
+        /* (like all that is only kept to save work: never from the block set aside for the game) */
+        tp = kh1_n3ds_keep_alloc(TP_PIECES * sizeof *tp); tp_bucket = kh1_n3ds_keep_alloc(TP_BUCKETS * 2); tp_part = kh1_n3ds_keep_alloc(tp_parts * sizeof *tp_part); tp_tri = kh1_n3ds_keep_alloc(tp_tris * 8); trim_view = kh1_n3ds_keep_alloc(64 * sizeof *trim_view);
+        if (tp) memset(tp, 0, TP_PIECES * sizeof *tp);
+        if (trim_view) memset(trim_view, 0, 64 * sizeof *trim_view);
         /* the textures fill what there is: some that were not drawn for a while make way */
         { unsigned k, i; for (k = 0; k < 2; k++) for (i = 0; !(trim_ix[k] = linearAlloc(TRIM_IDX * 2)) && i < 24 && evict(false); i++) ; }
         if (tp && tp_bucket && tp_part && tp_tri && trim_view && trim_ix[0] && trim_ix[1]) { memset(tp_bucket, 0xFF, TP_BUCKETS * 2); gpu_trim_back = 0; /* (a refusal of these is none of the game's) */ trim_since = frame; printf("kh1-n3ds: trim: room for %lu triangles\n", tp_tris); return true; }
