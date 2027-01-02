@@ -1,18 +1,26 @@
-KINGDOM HEARTS FINAL MIX 3D - BETA 3 (build 59)
+KINGDOM HEARTS FINAL MIX 3D - BETA 3.1 (build 59.1)
 An unofficial fan port. Not made or approved by Disney or Square Enix.
 
 WHAT YOU NEED
 - A New 3DS, New 3DS XL or New 2DS XL with Luma3DS. The old 3DS and 2DS do not work.
-- Your own Kingdom Hearts Final Mix (PS2) disc as an image. The game's data is not included.
+- Your own Kingdom Hearts Final Mix (PS2, Japan, SLPS-25198) disc as an .iso image. The
+  game's data is not included. The Western version and the HD versions do not work.
   For English, apply the English fan patch to your image first, on a computer. The port
-  reads the language from your image and patches nothing itself. (Only the English one has
-  been tested so far.)
+  reads the language from your image and patches nothing itself.
+  Tested: the English patch of 2026-02-26 (ISOMaker). Known, but not tested: its v2.001, the
+  Japanese original, the Portuguese and the Spanish patch.
 - About 5 GB free on the SD card.
 
 HOW TO INSTALL
 1. Copy your disc image to the SD card as  /3ds/kh1/kh1.iso
 2. Install kh1-3ds.cia with FBI.
 3. Start "Kingdom Hearts Final Mix 3D" from the HOME Menu.
+
+IN THE EMULATOR AZAHAR (our tests run in version 2127.1)
+1. Turn on "Enable New 3DS mode" in its settings.
+2. File > Install CIA: kh1-3ds.cia
+3. File > Open Azahar Folder. In there, copy your image to  sdmc/3ds/kh1/kh1.iso
+The films are left out in the emulator. The log lies beside the image: log.txt
 
 GOOD TO KNOW
 - START during a scene opens a pause menu where you can skip it.
@@ -24,6 +32,13 @@ GOOD TO KNOW
 - Stereo 3D: raise the 3D slider (New 3DS and New 3DS XL; the New 2DS XL has no 3D
   screen). The console then draws every picture twice, so busy places get slower. With
   the slider down it costs nothing.
+
+NEW SINCE BETA 3 (build 59)
+- With a disc image the port did not know, the lower screen showed the logo and the upper
+  one stayed black, without a word. (Reported by a player. Thank you!) Now the lower screen
+  says what is wrong. If it is only another build of a patch, press A to try it anyway, and
+  please tell us the number it shows: then we can add it.
+- Everything else is as in Beta 3. If Beta 3 runs for you, you do not need this one.
 
 NEW SINCE BETA 2 (build 57)
 - Stereo 3D with the slider. (Asked for on GitHub.) It has only been checked in an

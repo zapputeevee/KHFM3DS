@@ -2,7 +2,7 @@
 
 An unofficial fan port of **Kingdom Hearts Final Mix** (PS2) to the New Nintendo 3DS. Beta.
 
-**Download: [Beta 3 (build 59)](https://github.com/zapputeevee/KHFM3DS/releases/tag/v0.3.0-beta.3).** Please do not use Beta 1 any more: it can stand still for good in the last fight.
+**Download: [Beta 3.1 (build 59.1)](https://github.com/zapputeevee/KHFM3DS/releases/tag/v0.3.1-beta.3).** Please do not use Beta 1 any more: it can stand still for good in the last fight.
 
 It is not made, approved or supported by Disney or Square Enix. Kingdom Hearts, its name, its logo and everything in the game belong to them.
 
@@ -19,7 +19,7 @@ for one, and do not post one, or files made from one, in the issues.
 | Speed | The aim is 30 pictures a second everywhere. Most rooms hold it. Busy places can still dip below it: Traverse Town's First District with a fight in it, the second part of Clayton's fight, Kurt Zisa, and the last rooms of the End of the World. A player has reported drops on Destiny Islands, near the tree house and in the sword fight with Riku |
 | Start to finish | Not played through on a console yet. In the emulator the story's bosses have been beaten one by one, each started at its own point of the story, and the scenes after them have played, up to the end of the game |
 | Stereo 3D | Raise the 3D slider on a New 3DS or New 3DS XL. Every picture is then drawn twice, so busy places get slower; with the slider down it costs nothing. Checked in the emulator, eye by eye, not on a real 3D screen yet |
-| Discs | The English fan patch is tested. The Japanese original and the Portuguese and Spanish patches are recognised, not tested |
+| Discs | Kingdom Hearts Final Mix for the PS2 only (Japan, SLPS-25198); the Western and the HD versions do not work. Tested: the English fan patch of 2026-02-26 (ISOMaker). Recognised, not tested: its v2.001, the Japanese original, the Portuguese and the Spanish patch. Since Beta 3.1 the game says so when it does not know a disc, and offers to try an unknown patch; before, the upper screen just stayed black |
 | Known faults | None that stops the game is known. Up to build 54 (Beta 1 is build 53) the game could stand still in the last fight, the World of Chaos: use the newest beta. The load menu opens on the newest save since build 54; that has only been seen in the emulator so far, so look at the slot before you load or save |
 | Consoles | New 3DS, New 3DS XL and New 2DS XL. The old 3DS and 2DS do not work: the game needs the New models' memory and processor |
 
@@ -30,6 +30,11 @@ for one, and do not post one, or files made from one, in the issues.
    image and patches nothing itself.
 3. Copy it to the SD card as `/3ds/kh1/kh1.iso`.
 4. Install `kh1-3ds.cia` with FBI and start *Kingdom Hearts Final Mix 3D* from the HOME Menu.
+
+### In the emulator Azahar
+
+Our tests run in Azahar 2127.1. Turn on *Enable New 3DS mode* in its settings, install `kh1-3ds.cia` with *File > Install CIA*, and put the image on the
+emulator's own SD card: *File > Open Azahar Folder*, then `sdmc/3ds/kh1/kh1.iso`. The films are left out there. The log is beside the image.
 
 START during a scene opens a pause menu with *Skip Scene*. Saves are in `/3ds/kh1/mc0/`: copy that folder now and then.
 
