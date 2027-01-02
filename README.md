@@ -6,7 +6,7 @@ An unofficial fan port of **Kingdom Hearts Final Mix** (PS2) to the New Nintendo
 
 **You do not need to build anything.** The finished game file is ready to install; you only add your own copy of the game.
 
-<img src="docs/install-beta-4.png" width="220" align="right" alt="QR code that installs Beta 4 with FBI">
+<img src="docs/install-beta-4.1.png" width="220" align="right" alt="QR code that installs Beta 4.1 with FBI">
 
 **1. Scan.** On your New 3DS, open **FBI**, choose *Remote Install*, then *Scan QR Code*, and point the camera at the code on this page.
 
@@ -23,7 +23,7 @@ SD card
 
 That's all. Start it again and play.
 
-No camera or Wi-Fi? Download [kh1-3ds.cia](https://github.com/zapputeevee/KHFM3DS/releases/download/v0.4.0-beta.4/kh1-3ds.cia), copy it to the SD card and install it with FBI from there.
+No camera or Wi-Fi? Download [kh1-3ds.cia](https://github.com/zapputeevee/KHFM3DS/releases/download/v0.4.1-beta.4/kh1-3ds.cia), copy it to the SD card and install it with FBI from there.
 
 **Before you start, you need:**
 
@@ -41,7 +41,7 @@ No camera or Wi-Fi? Download [kh1-3ds.cia](https://github.com/zapputeevee/KHFM3D
 | This disc image does not work | It is another game or version. Needed is Final Mix for the PS2, not the Western or an HD version |
 | This version is not known | Press **A** to try it, and please tell us the number it shows |
 
-Updating? Install the new file over the old one. Your saves stay. This is [Beta 4 (build 64)](https://github.com/zapputeevee/KHFM3DS/releases/tag/v0.4.0-beta.4); please do not use Beta 1 any more, it can stand still for good in the last fight.
+Updating? Install the new file over the old one. Your saves stay. This is [Beta 4.1 (build 64.1)](https://github.com/zapputeevee/KHFM3DS/releases/tag/v0.4.1-beta.4); please do not use Beta 1 any more, it can stand still for good in the last fight.
 
 This port is not made, approved or supported by Disney or Square Enix. Kingdom Hearts, its name, its logo and everything in the game belong to them.
 
