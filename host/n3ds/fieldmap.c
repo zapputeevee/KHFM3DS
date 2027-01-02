@@ -293,6 +293,8 @@ void kh1_fieldmap_start(void) {
 }
 
 static int tap_x = -1, tap_y;
+/* whether a touch there is the camera's (pad.c): not the title's, the header's or the zoom's */
+bool kh1_fieldmap_free(int x, int y) { return !titled && !(have && y < TOP) && !(have && on && fm.there && x >= 210 && y >= END); }
 void kh1_fieldmap_tap(int x, int y) { tap_y = y; tap_x = x; } /* (a test's finger) */
 
 /* the marker's thread (main.c), after each picture of the lower screen, ahead of what lights it: nothing is drawn unless he moved or turned */

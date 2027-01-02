@@ -13,6 +13,49 @@ static const struct { u32 key, bit; } map[] = {
     {KEY_SELECT, P_SELECT}, {KEY_START, P_START}, {KEY_DUP, P_UP}, {KEY_DRIGHT, P_RIGHT}, {KEY_DDOWN, P_DOWN}, {KEY_DLEFT, P_LEFT},
     {KEY_ZL, P_L2}, {KEY_ZR, P_R2}, {KEY_L, P_L1}, {KEY_R, P_R1}, {KEY_X, P_TRIANGLE}, {KEY_A, P_CIRCLE}, {KEY_B, P_CROSS}, {KEY_Y, P_SQUARE}};
 static int cam_x, cam_y; /* -127 .. 127 */
+/* The lower screen turns the camera too, as Kingdom Hearts 358/2 Days has it (the owner, 2027-01-02): a finger or the stylus moved over the map takes the
+ * view along, so far as it goes and not at a speed, 0.7 degrees a dot across (the screen's width: 224) and 0.4 up and down; right and up as the C-Stick.
+ * Half of what is still to come goes with each step, or the screen's own unrest of a dot would be seen.  The place a finger comes down at and the last one
+ * before it leaves are often far off: a move counts only once the next reading still finds the finger there.  A touch that begins on the map's header or
+ * its zoom keeps to them (fieldmap.c), one with SELECT to the report */
+#define DRAG_X 0.0122173f
+#define DRAG_Y 0.0069813f
+static float drag_x, drag_y; /* radians still to turn */
+static int drag_n;           /* readings of this touch; -1: not the camera's */
+static bool drag_asked;      /* the camera looked since the last reading: in a scene or a menu nothing is saved up for later */
+bool kh1_fieldmap_free(int x, int y); /* fieldmap.c: no button of the lower screen is there */
+extern float D_002BBDFC;     /* the game's time step */
+unsigned long kh1_host_frame(void);
+static bool finger(touchPosition *p) { /* KH1_N3DS_DRAGAT=vblank:x:y:x:y:vblanks,.. a test's: from one place to another in so many */
+    static const char *s;
+    static bool asked_;
+    if (!asked_) { asked_ = true; s = getenv("KH1_N3DS_DRAGAT"); }
+    if (s) {
+        unsigned long v, n;
+        const unsigned long f = kh1_host_frame();
+        int a, b, c, d;
+        if (sscanf(s, "%lu:%d:%d:%d:%d:%lu", &v, &a, &b, &c, &d, &n) == 6 && n && f >= v) {
+            if (f < v + n) { p->px = (u16)(a + (c - a) * (long)(f - v) / (long)n); p->py = (u16)(b + (d - b) * (long)(f - v) / (long)n); return true; }
+            s = strchr(s, ','); if (s) s++;
+        }
+        return false;
+    }
+    if (!(hidKeysHeld() & KEY_TOUCH) || (hidKeysHeld() & KEY_SELECT)) return false;
+    hidTouchRead(p);
+    return true;
+}
+static void drag(void) { /* with each reading of the pad */
+    static touchPosition was, next;
+    touchPosition p;
+    if (!drag_asked) drag_x = drag_y = 0;
+    drag_asked = false;
+    if (!finger(&p)) { drag_n = 0; return; }
+    if (drag_n < 0) return;
+    if (!drag_n && !kh1_fieldmap_free(p.px, p.py)) { drag_n = -1; return; }
+    if (drag_n >= 3) { drag_x += (float)(next.px - was.px) * DRAG_X; drag_y -= (float)(was.py - next.py) * DRAG_Y; }
+    if (drag_n < 3) drag_n++;
+    was = next; next = p;
+}
 
 extern const char *kh1_vita_pad_script;
 int kh1_script_PadGetState(int socket);
@@ -55,6 +98,15 @@ int PlatCamStick(float *yaw, float *pitch) {
     else if (toured) cam_x = cam_y = 0, toured = false; /* (under a script nothing else lets the stick go) */
     *yaw = (float)cam_x / 127.0f * 0.034906585f;
     *pitch = (float)cam_y / 127.0f * 0.026179939f;
+    drag_asked = true;
+    if (drag_x != 0 || drag_y != 0) {
+        const float t = D_002BBDFC > 0.01f ? D_002BBDFC : 1; /* (the camera takes this times the step: a way is no speed) */
+        const bool last = drag_x * drag_x + drag_y * drag_y < 4e-6f;
+        const float x = last ? drag_x : drag_x * 0.5f, y = last ? drag_y : drag_y * 0.5f;
+        *yaw += x / t; *pitch += y / t;
+        drag_x -= x; drag_y -= y;
+        return 1;
+    }
     return cam_x || cam_y;
 }
 /* the player's own buttons, before the game has them: a film the story plays has no pause of its own, so START shows the scene's menu over it (scenemenu.h) and
@@ -165,6 +217,7 @@ bool kh1_title_start(void); /* title.c: a touch of the title's logo */
 int PlatPadRead(int socket, u8 *data) {
     circlePosition c, s;
     u32 held, b = 0;
+    drag();
     if (kh1_vita_pad_script) {
         u16 tb = 0;
         int r = kh1_script_PadRead(socket, data);
