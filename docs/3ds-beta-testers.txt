@@ -35,7 +35,7 @@ NEW SINCE BETA 2 (build 57)
 - A scene on Destiny Islands could stop the game when it hid a companion. A test found
   it; nobody has reported it.
 - In the emulator Azahar, a texture was damaged now and then: the emulator copies one
-  rare shape too far. The game works around it. Consoles were not affected.
+  rare shape too far. The game works around it. A console should not have this.
 - Your saves stay. Install the new kh1-3ds.cia over the old one.
 
 NEW SINCE BETA 1 (build 53)
