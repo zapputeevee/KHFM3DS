@@ -274,7 +274,14 @@ void kh1_fieldmap_hide(bool h) { hidden = h; if (!h) fm.dirty = true; }
 bool kh1_fieldmap_on(void) { return (on || titled) && !hidden; }
 void kh1_fieldmap_fps(float f) { fps = (unsigned)(f * 10 + 0.5f); }
 /* for a message that must be read (main.c stop), or a test's: the text screen, for good */
-void kh1_fieldmap_off(void) { have = on = begun = titled = false; }
+static volatile bool at_work; /* the writer's thread is drawing */
+void kh1_fieldmap_off(void) {
+    int n;
+    have = on = begun = titled = false;
+    for (n = 0; at_work && n < 150; n++) svcSleepThread(10000000); /* (the logo's first picture took longer than the message, and lay over it then) */
+    titled = false;
+}
+void kh1_fieldmap_back(void) { if (!fm.pixels) return; kh1_title_leave(); crown(); have = on = begun = true; } /* after a message that was answered */
 void kh1_fieldmap_start(void) {
     const bool charts = load("journal.map"); /* (every set has it) */
     { FILE *f; kh1_n3ds_card(CARD_MAP); if ((f = fopen("sdmc:/3ds/kh1/kh2key.bin", "rb"))) { fread(&key_, 1, sizeof key_, f); fclose(f); } kh1_n3ds_card(0);
@@ -302,7 +309,7 @@ void kh1_fieldmap_marker(void *p) {
 }
 
 /* 20 times a second, on the writer's thread.  true: the player turned to the other screen (main.c draws the text again) */
-bool kh1_fieldmap_tick(void) {
+static bool tick(void) {
     static bool touched;
     static unsigned n;
     if (hidden) return false;
@@ -386,3 +393,4 @@ void kh1_fieldmap_keep(const char *path) {
     for (y = 0; y < H; y++) for (x = 0; x < W; x++) { u16 v = fb[x * H + H - 1 - y]; u8 c[3] = { (u8)((v >> 11) * 255 / 31), (u8)((v >> 5 & 63) * 255 / 63), (u8)((v & 31) * 255 / 31) }; fwrite(c, 1, 3, f); }
     fclose(f);
 }
+bool kh1_fieldmap_tick(void) { bool r; at_work = true; __dmb(); r = tick(); __dmb(); at_work = false; return r; }

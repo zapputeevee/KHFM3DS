@@ -168,7 +168,7 @@ static void say(int row, const char *fmt, ...) {
     gfxFlushBuffers();
 }
 
-#define BUILD "Beta 3 (build 59)" /* on the lower screen, and the log's first line */
+#define BUILD "Beta 3.1 (build 59.1)" /* on the lower screen, and the log's first line */
 static void texts(void) { /* the text screen, but for its numbers */
     say(2, " Kingdom Hearts Final Mix 3D\x1b[3;1H " BUILD);
     say(10, " A attack / confirm    B jump / back");
@@ -183,7 +183,38 @@ void kh1_n3ds_say(int row, const char *s) { say(row, "%s", s); }
 
 /* the game asked for data past the end of the disc image: a shortened one, for tests */
 void kh1_n3ds_disc_end(void) {
-    stop("This part is not on the SD card", " The disc image on the card is a short one\n for tests. The whole image is needed from\n here on (/3ds/kh1/kh1.iso).");
+    stop("The disc image is cut short", " This part of the game is missing from\n /3ds/kh1/kh1.iso. Please copy the whole\n image to the SD card again.");
+}
+
+/* the disc is none this build knows (host/port/lang.c): said plainly.  Comes back if it is to be tried all the same, which is only asked when it has the
+ * game's own shape and nothing but its code is unknown, as another build of a patch is */
+void kh1_fieldmap_back(void);
+void kh1_n3ds_disc_refused(void) {
+    extern int kh1_disc_tryable;
+    extern char kh1_disc_id[];
+    const bool map = kh1_fieldmap_there;
+    if (!kh1_disc_tryable)
+        stop("This disc image does not work", " It is another game, another version, or\n the file is damaged.\n\n Needed: Kingdom Hearts Final Mix for\n the PS2 (Japan, SLPS-25198), with or\n without the English fan patch.\n The Western and the HD versions do not\n work.\n\n Details: /3ds/kh1/log.txt");
+    stopping = true;
+    printf("kh1-n3ds: an unknown version of the disc (%s): asked whether to try it\n", kh1_disc_id);
+    fflush(stdout);
+    kh1_fieldmap_off();
+    fprintf(stderr, "\x1b[2J\x1b[3;2H\x1b[33mThis version is not known\x1b[0m\n\n It is Kingdom Hearts Final Mix, with a\n patch this port has never seen.\n\n Tested: the English fan patch of\n 2026-02-26 (ISOMaker). Also known: its\n v2.001, the Japanese original, the\n Portuguese and the Spanish patch.\n\n \x1b[32mA\x1b[0m      try it anyway (may have faults)\n \x1b[32mSTART\x1b[0m  close\n\n Please tell us this number, so that we\n can add it:\n\n \x1b[36m%s\x1b[0m", kh1_disc_id);
+    for (;;) {
+        u32 k;
+        if (!aptMainLoop()) kh1_n3ds_quit(1);
+        gspWaitForVBlank();
+        gfxFlushBuffers();
+        gfxSwapBuffers();
+        hidScanInput();
+        k = hidKeysDown();
+        if (k & KEY_START) kh1_n3ds_quit(1);
+        if (k & KEY_A) break;
+    }
+    printf("kh1-n3ds: it is tried\n");
+    fprintf(stderr, "\x1b[2J");
+    stopping = false;
+    if (map) kh1_fieldmap_back();
 }
 
 /* newlib's assert (the port's own checks); its object also holds __assert, which the game defines */
@@ -984,7 +1015,7 @@ void kh1_n3ds_frame(unsigned long frame) {
         if (from && frame >= from) { unpaced = false; t_zero = svcGetSystemTick() - (u64)((s64)frame * v_ticks); printf("kh1-n3ds: vblank %lu: at the game's own speed from here\n", frame); }
     }
     if (gpu_stopped) for (int i = 0; i < 100 && !dq_boxed; i++) svcSleepThread(100000000); /* its last picture goes to the card first (draw.c) */
-    if (gpu_stopped) stop("The graphics chip stopped", " Please keep the log for the port's makers:\n /3ds/kh1/log.txt\n\n Hold POWER to turn the console off.");
+    if (gpu_stopped) stop("The graphics chip stopped", " Please keep the log for a report:\n /3ds/kh1/log.txt\n\n Hold POWER to turn the console off.");
     if (!unpaced || kh1_n3ds_movie_on()) { /* (a film keeps its own time) */
         s64 late = behind();
         if (kh1_n3ds_beats()) { clock_by_screen(late); late = behind(); }
@@ -1538,5 +1569,5 @@ int main(void) {
     writer_start();
     kh1_n3ds_thread(watch, NULL, 12 * 1024, 0x18, 0);
     int r = kh1_host_main(1, argv);
-    stop("The game could not start", r == 2 ? " The disc image cannot be used.\n The log says why: /3ds/kh1/log.txt" : " The log says why: /3ds/kh1/log.txt");
+    stop(r == 2 ? "This is not a disc image" : "The game could not start", r == 2 ? " /3ds/kh1/kh1.iso cannot be read as one.\n It may be packed (.zip, .7z, .chd) or\n not fully copied.\n\n Needed: an .iso of Kingdom Hearts Final\n Mix for the PS2 (Japan, SLPS-25198)." : " The log says why: /3ds/kh1/log.txt");
 }

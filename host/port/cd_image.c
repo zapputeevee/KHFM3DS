@@ -32,6 +32,14 @@ int kh1_cd_image_open(const char *path) {
     if (getenv("KH1_HOST_CDBULK")) kh1_cd_bulk = atoi(getenv("KH1_HOST_CDBULK")); /* config cdbulk= */
 #endif
     kh1_lang_detect(); /* lang.c: the disc's own data, by its SLPS_251.98 (docs/disc-support.md) */
+#ifdef KH1_N3DS
+    { /* 2027-01-02: up to Beta 3 nobody asked here whether the disc was refused (the Vita's main.c does), and the game went on without its data: the logo
+       * below, a black picture above and not a word (a player with another build of the English patch).  It comes back only to try the disc all the same */
+        extern int kh1_disc_refused, kh1_disc_any;
+        void kh1_n3ds_disc_refused(void); /* host/n3ds/main.c */
+        while (kh1_disc_refused) { kh1_n3ds_disc_refused(); kh1_disc_any = 1; kh1_lang_detect(); }
+    }
+#endif
     return 1;
 }
 

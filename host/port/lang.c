@@ -34,6 +34,8 @@ int kh1_disc_western = -1;
 int kh1_disc_ui;
 int kh1_disc_refused;
 char kh1_disc_why[160];
+int kh1_disc_tryable; /* refused, but only because its code is not known: kh1_disc_any = 1 loads it */
+char kh1_disc_id[24]; /* the beginnings of its two hashes, for a report */
 
 /* out/host/defs_host.c (tools/host/census.py host_defs): its blocks inside the ELF's file; absent when no D_ name
  * needs one */
@@ -85,6 +87,9 @@ void kh1_lang_detect(void) {
     u32 copied = 0, moved = 0, unresolved = 0, missing = 0;
     char hex[65], code[65], want[65];
     const KH1DiscKnown *by_elf = 0, *by_code = 0, *known;
+    int west = 1, found = 0;
+    /* the game was sold under three numbers; the program has the number's name (2027-01-02: the other two have not been seen, their hashes decide) */
+    static const char *const names[3] = {"\\SLPS_251.98;1", "\\SLPS_251.97;1", "\\SLPM_661.23;1"};
     u8 *elf;
 #ifndef KH1_VITA
     if (getenv("KH1_HOST_DISCANY")) kh1_disc_any = atoi(getenv("KH1_HOST_DISCANY")); /* config discany= */
@@ -94,7 +99,13 @@ void kh1_lang_detect(void) {
     kh1_disc_ui = KH1_UI_EN;
     kh1_disc_refused = 0;
     kh1_disc_why[0] = 0;
-    if (!kh1_cd_image_search("\\SLPS_251.98;1", &lsn, &size) || size < 0x100 || size > ELF_MAX) {
+    kh1_disc_tryable = 0;
+    kh1_disc_id[0] = 0;
+    for (i = 0; i < 3 && !found; i++) {
+        found = kh1_cd_image_search(names[i], &lsn, &size);
+        if (found && i) printf("kh1-disc: the program is %s\n", names[i]);
+    }
+    if (!found || size < 0x100 || size > ELF_MAX) {
         refuse("no SLPS_251.98 on the disc image: not a Kingdom Hearts Final Mix disc");
         return;
     }
@@ -132,11 +143,15 @@ void kh1_lang_detect(void) {
         if (kh1_disc_known[i].code && !by_code && strcmp(want, code) == 0) by_code = &kh1_disc_known[i];
     }
     known = by_elf ? by_elf : by_code;
+    snprintf(kh1_disc_id, sizeof kh1_disc_id, "%.8s %.8s", hex, code);
+    /* an unknown one's letters: the English patch and those made from it set the glyph cells' width to 24 (li a1, 0x18), the Japanese game has 18 */
+    if (!known) west = rd32(elf + off + (0x1F0104 - va)) != 0x24050012u;
     printf("kh1-disc: SLPS_251.98 sha256 %s, code sha256 %s: %s%s\n", hex, code,
            known ? known->name : "not a disc this build knows",
            by_elf && by_code ? " (and its code)" : by_code ? " (by its code)" : "");
     if (!known && !kh1_disc_any) {
         free(elf);
+        kh1_disc_tryable = 1;
         refuse("this disc's code is not one this build knows: disc not supported (config discany=1 tries it)");
         return;
     }
@@ -190,7 +205,7 @@ void kh1_lang_detect(void) {
             memcpy(r->dst, elf + off + (r->vaddr - va), n);
             copied += n;
         }
-    kh1_lang_en = kh1_disc_western >= 0 ? kh1_disc_western != 0 : known ? known->western : 1;
+    kh1_lang_en = kh1_disc_western >= 0 ? kh1_disc_western != 0 : known ? known->western : west;
     kh1_disc_ui = known ? known->ui : KH1_UI_EN;
     printf("kh1-disc: %u data pieces and %u blocks loaded from the disc (%u bytes, %u pointers retargeted) in %u us; "
            "%s font path%s\n", (unsigned)kh1_disc_piece_count, &kh1_disc_defs_count ? (unsigned)kh1_disc_defs_count : 0u,
