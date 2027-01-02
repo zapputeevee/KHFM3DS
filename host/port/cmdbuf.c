@@ -2875,7 +2875,7 @@ static int jc_move(JcPool *pool, JcEnt *e) {
     const u32 nc = e->nch[0] + e->nch[1], cl = e->nrec + nc, h = e->hash & (JC_BUCKETS - 1);
     u32 i, gl = 0, g, c;
     JcEnt *x;
-    for (i = 0; i < nc; i++) gl += jc_cpu[e->coff + e->nrec + i][2];
+    for (i = 0; i < nc; i++) gl += e->kind ? jc_cpu[e->coff + e->nrec + i][2] : ((jc_cpu[e->coff + e->nrec + i][2] + 1u) & ~1u) + (jc_cpu[e->coff + e->nrec + i][1] & 0xFFFFu) * 4u; /* (JC_LEN) */
     gl = (gl * JC_IX + 15) & ~15u;
     g = jc_ring_at(&pool->gpu, gl);
     c = jc_ring_at(&pool->cpu, cl);
@@ -3042,6 +3042,13 @@ static JcEnt *jc_plan_find(const u32 *const *rec, u32 n) {
 int kh1_cmd_natjcspan = 1;
 u32 kh1_cmd_jcspan_n[2];
 #define JC_NR(c) ((c)[1] & 0xFFFFu)
+#ifdef KH1_N3DS
+/* 2027-01-02: a map list's indices are followed by 8 bytes for each run in it, where the run's own indices are and how many: the list may be new in every
+ * picture, its runs are not, and what the renderer knows of them stays (n3ds/gpu.c, trim) */
+#define JC_LEN(c) (((c)[2] + 1u & ~1u) + JC_NR(c) * 4u)
+#else
+#define JC_LEN(c) ((c)[2])
+#endif
 #define JC_BASE(c) ((c)[1] >> 16)
 /* natra-9 atfree (its comment below native()) */
 int kh1_cmd_atfree = 1;
@@ -3276,7 +3283,7 @@ rid_hit:
             }
             for (i = 0; i < nch[pass]; i++) {
                 ch[pass][i][3] = total * JC_IX;
-                total += ch[pass][i][2];
+                total += JC_LEN(ch[pass][i]);
             }
         }
         if (!psz) return 0;
@@ -3321,6 +3328,9 @@ rid_hit:
                     u32 cnt = JC_CNT(rec[j], pass);
                     if (!cnt) continue;
                     jc_index(o + at * JC_IX, JC_XI(rec[j], pass), cnt, (u32)((const u8 *)(unsigned long)rec[j][4] - xv0) / vs);
+#ifdef KH1_N3DS
+                    { u32 *t = (u32 *)(void *)(o + ((c[2] + 1u) & ~1u) * JC_IX) + (JC_NR(c) - left) * 2; t[0] = (u32)(unsigned long)JC_XI(rec[j], pass); t[1] = cnt; }
+#endif
                     at += cnt;
                     left--;
                 }

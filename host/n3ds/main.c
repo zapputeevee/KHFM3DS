@@ -168,7 +168,7 @@ static void say(int row, const char *fmt, ...) {
     gfxFlushBuffers();
 }
 
-#define BUILD "Beta 3.1 (build 59.1)" /* on the lower screen, and the log's first line */
+#define BUILD "Beta 4 test (build 60)" /* on the lower screen, and the log's first line */
 static void texts(void) { /* the text screen, but for its numbers */
     say(2, " Kingdom Hearts Final Mix 3D\x1b[3;1H " BUILD);
     say(10, " A attack / confirm    B jump / back");
@@ -532,6 +532,15 @@ static void report(unsigned long frame) {
                 extern u32 kh1_cmd_natjc_ops, kh1_cmd_natjc_hits, kh1_cmd_natjc_made, kh1_cmd_natjc_stale, kh1_cmd_natjc_noroom, kh1_cmd_natjc_used, kh1_cmd_natjc_entries;
                 static u32 was[5];
                 u32 now[5] = { kh1_cmd_natjc_ops, kh1_cmd_natjc_hits, kh1_cmd_natjc_made, kh1_cmd_natjc_stale, kh1_cmd_natjc_noroom };
+        { /* the triangles that cannot show (gpu.c trim) */
+            extern int gpu_trim;
+            extern unsigned gpu_trim_n[8];
+            if (gpu_trim) printf("kh1-n3ds: trim: %u pictures, %u pieces, %u triangles looked at: outside %u, turned away %u, between the pixels %u; no room %u; %.2f ms a picture\n", gpu_trim_n[0], gpu_trim_n[1], gpu_trim_n[2], gpu_trim_n[3], gpu_trim_n[4], gpu_trim_n[5], gpu_trim_n[6], gpu_trim_n[7] / 1000.0 / (gpu_trim_n[0] ? gpu_trim_n[0] : 1));
+            { extern unsigned gpu_trim_why[8][2];
+              if (gpu_trim) printf("kh1-n3ds: trim: not looked at: small %u/%u, no table %u/%u, too many a picture %u/%u, between two bones %u, alone %u; of %u parts; summed again %u/%u; checked %u, dropped wrongly %u\n", gpu_trim_why[0][0], gpu_trim_why[0][1], gpu_trim_why[1][0], gpu_trim_why[1][1], gpu_trim_why[2][0], gpu_trim_why[2][1], gpu_trim_why[3][0], gpu_trim_why[3][1], gpu_trim_why[5][0], gpu_trim_why[4][0], gpu_trim_why[4][1], gpu_trim_why[6][0], gpu_trim_why[7][0]);
+              memset(gpu_trim_why, 0, sizeof gpu_trim_why); }
+            memset(gpu_trim_n, 0, sizeof gpu_trim_n);
+        }
                 printf("kh1-n3ds: joined lists: %u runs, %u found, %u made, %u stale, %u without room; %u lists, %u KiB\n", now[0] - was[0], now[1] - was[1], now[2] - was[2], now[3] - was[3], now[4] - was[4],
                        kh1_cmd_natjc_entries, kh1_cmd_natjc_used >> 10);
                 {
@@ -1081,6 +1090,12 @@ void kh1_n3ds_frame(unsigned long frame) {
 #endif
     if (getenv("KH1_N3DS_HANGAT") && frame == strtoul(getenv("KH1_N3DS_HANGAT"), NULL, 10)) for (;;) svcSleepThread(100000000); /* a test of the log's words about a game that stands still */
     if (getenv("KH1_N3DS_QUITAT") && frame == strtoul(getenv("KH1_N3DS_QUITAT"), NULL, 10)) kh1_n3ds_quit(0); /* a test's way out */
+    { /* KH1_N3DS_EYESPROOF=n: every n-th time from vblank 2600 on */
+        static int every = -1;
+        static unsigned k;
+        if (every < 0) every = getenv("KH1_N3DS_EYESPROOF") ? atoi(getenv("KH1_N3DS_EYESPROOF")) : 0;
+        if (every > 0 && ++k > 1200 && k % (unsigned)every == 0) queue_eyes_proof();
+    }
     { /* KH1_N3DS_SCREENAT=vblank,vblank..: a test's look at the screen itself */
         static const char *s; static bool asked;
         if (!asked) { asked = true; s = getenv("KH1_N3DS_SCREENAT"); }
@@ -1356,6 +1371,7 @@ static void *noted(void *p, size_t n, void *from) {
         if (++r[i].n > 3 && r[i].n % 256) return p;
         if (r[i].n > 3) printf("kh1-n3ds: heap: refused %u times so far for %p\n", r[i].n, from);
     }
+    if (!p) { extern volatile int gpu_trim_back; gpu_trim_back++; } /* (of any size: when it gets scarce, it is the small ones that come by the hundred) */
     if (n >= 256 * 1024 || !p) printf("kh1-n3ds: heap: %u KiB %s for %p\n", (unsigned)(n >> 10), p ? "taken" : "REFUSED", from);
     return p;
 }
@@ -1545,6 +1561,7 @@ int main(void) {
     spare_start();
     heap_less();
     gpu_log = getenv("KH1_N3DS_TEXLOG");
+    { extern int gpu_trim; if (getenv("KH1_N3DS_TRIM")) gpu_trim = atoi(getenv("KH1_N3DS_TRIM")); }
     gpu_sums = getenv("KH1_N3DS_SUMS") ? atoi(getenv("KH1_N3DS_SUMS")) : 0;
     { extern int gpu_oldmove; extern unsigned gpu_tex_budget; gpu_oldmove = getenv("KH1_N3DS_OLDMOVE") != NULL; { extern int gpu_body_new, gpu_body_old; gpu_body_new = getenv("KH1_N3DS_BODYNEW") != NULL; gpu_body_old = getenv("KH1_N3DS_BODYOLD") != NULL; } if (getenv("KH1_N3DS_WHOLE")) gpu_whole = atoi(getenv("KH1_N3DS_WHOLE")); if (getenv("KH1_N3DS_FLATROOM")) gpu_flat_room = atoi(getenv("KH1_N3DS_FLATROOM")); if (getenv("KH1_N3DS_TEXBUDGET")) gpu_tex_budget = (unsigned)atoi(getenv("KH1_N3DS_TEXBUDGET")) << 10; }
     { extern int gpu_corners; gpu_corners = getenv("KH1_N3DS_CORNERS") != NULL; }

@@ -352,6 +352,29 @@ bool queue_eyes_turn(C3D_RenderTarget *screen, u32 *const *flip, unsigned n) {
     }
     return eyes_two = true;
 }
+/* (KH1_N3DS_EYESPROOF, a test: the buffers on the screen are read twice; while the same picture is shown they must not change) */
+void queue_eyes_proof(void) {
+    static u8 *own;
+    static unsigned n[2][4]; /* asked, another picture meanwhile, changed with it, changed without: torn */
+    const u32 bytes = GSP_SCREEN_WIDTH * GSP_SCREEN_HEIGHT_TOP * 3;
+    int e;
+    if (!own && !(own = malloc(bytes))) return;
+    for (e = 0; e < 2; e++) {
+        const u32 s0 = seen;
+        const u8 *fb = e ? of[s0 & 3].right : top_fb[s0 % 3];
+        bool other, was;
+        if (!fb) continue;
+        GSPGPU_InvalidateDataCache(fb, bytes);
+        memcpy(own, fb, bytes);
+        GSPGPU_InvalidateDataCache(fb, bytes);
+        was = memcmp(own, fb, bytes) != 0;
+        __dmb();
+        other = seen != s0;
+        n[e][0]++; n[e][1] += other; n[e][2] += other && was; n[e][3] += !other && was;
+        if (!other && was && n[e][3] < 20) printf("kh1-eyes: TORN: the %s eye's picture %lu changed while it was shown\n", e ? "right" : "left", s0);
+    }
+    if (n[0][0] % 50 == 0) printf("kh1-eyes: left: %u looks, %u with another picture meanwhile (%u changed), %u changed while shown; right: %u, %u (%u), %u\n", n[0][0], n[0][1], n[0][2], n[0][3], n[1][0], n[1][1], n[1][2], n[1][3]);
+}
 void C3D_FrameEnd(u8 flags) {
     extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
     Picture *p = &pic[at];

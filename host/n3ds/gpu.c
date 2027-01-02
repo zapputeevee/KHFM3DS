@@ -228,6 +228,21 @@ static unsigned last_want, last_made, last_wait; /* the picture that asked for i
 unsigned gpu_lasts[2]; /* copies made, draws of them */
 static bool target_room; /* one found none: the longest unused of the others goes before the next picture (target_give) */
 static int main_tgt = -1;
+/* (trim, below) */
+int gpu_trim = 14000; /* in pictures of so many triangles and more (the chip has done with fewer in time); KH1_N3DS_TRIM=n, a test; 0 never */
+volatile int gpu_trim_back; /* how often the game was refused a block lately: then trim's memory goes back (main.c) */
+static unsigned trim_leave, trim_again, trim_since;
+unsigned gpu_trim_gone;
+unsigned gpu_trim_n[8]; /* pictures, pieces, triangles looked at, outside, turned away, between the pixels, no room, us */
+static unsigned trim_at, trim_out, trim_was;
+static bool trim_now, zoomed;
+static int gpu_trim_wrong; /* KH1_N3DS_TRIMWRONG=1, a test: the other side left out, which must show */
+static unsigned trim_idle;
+unsigned gpu_trim_why[8][2]; /* pieces not looked at and their triangles: small, a joined list too young, so many a picture, several matrices, no room, another target; 6: checked, 7: dropped wrongly (KH1_N3DS_TRIMCHECK) */
+static int trim_check;
+static u32 tp_made;
+static u16 *trim_ix[2];
+static void trim_give(void);
 static int over_tgt = -1;
 static C3D_Tex ramp;
 static Vert *vbuf[2], *vb;
@@ -1280,6 +1295,27 @@ bool gpu_frame_begin(bool vsync) {
     bound = NULL;
     last_ok = aimed = false;
     gpu_stats.was_tris = gpu_stats.tris; gpu_stats.was_draws = gpu_stats.draws; /* (a whole picture's) */
+    trim_was = gpu_stats.tris + trim_out; /* (what it would have been) */
+    trim_now = gpu_trim && !eyes && trim_was >= (unsigned)gpu_trim;
+    trim_at = trim_out = 0;
+    tp_made = 0;
+    /* (one or two are a room's loading, with or without this; not at once: the pictures on their way to the chip name its lists) */
+    if (gpu_trim_back >= 6 && trim_ix[0] && !trim_leave) { trim_leave = 4; gpu_trim_back = 0; }
+    if (frame % 64 == 0) gpu_trim_back = 0;
+    if (trim_leave) {
+        trim_now = false;
+        if (!--trim_leave) { /* again in ten seconds; each time it had it for less than a minute, twice as long */
+            static unsigned wait = 300;
+            wait = frame - trim_since > 1800 ? 300 : wait < 4800 ? wait * 2 : wait;
+            trim_give();
+            trim_again = frame + wait;
+            gpu_trim_gone++;
+            printf("kh1-n3ds: picture %u: trim: its memory goes back, the game wants some; again in %u pictures\n", frame, wait);
+        }
+    }
+    if (trim_now) trim_idle = 0;
+    else if (trim_ix[0] && ++trim_idle == 1800) trim_give(); /* (a minute without need of it: its 800 KiB go back; no picture under way names them) */
+    gpu_trim_n[0] += trim_now;
     gpu_stats.draws = gpu_stats.batches = gpu_stats.tris = gpu_stats.skipped = gpu_stats.copied = gpu_stats.beside = gpu_stats.shorts = gpu_stats.unseen = gpu_stats.kept = gpu_stats.skinned = gpu_stats.built = gpu_stats.built_kib = 0;
     C3D_TexBind(1, &ramp);
     return true;
@@ -1319,6 +1355,7 @@ static void aim(unsigned tgt) {
     { /* a test's magnifier, KH1_N3DS_ZOOM=x,y,k: the 400 by 240 picture's (x, y) in its middle, k times as large (k up to 4) */
         static int zx = -1, zy, zk = 0;
         if (zx < 0) { const char *e = getenv("KH1_N3DS_ZOOM"); if (!e || sscanf(e, "%d,%d,%d", &zx, &zy, &zk) != 3) zx = zk = 0; }
+        zoomed = zk > 1;
         if (zk > 1 && off[tgt].pw * off[tgt].ph >= 60000) {
             const int W = off[tgt].pw, H = off[tgt].ph;
             C3D_SetViewport((u32)(W / 2 - zx * W * zk / 400) & 0x3FF, (u32)(H / 2 - (240 - zy) * H * zk / 240) & 0x3FF, (u32)(W * zk), (u32)(H * zk));
@@ -2109,6 +2146,299 @@ static void draw_parts(const Kf3Draw *d, const float *mats, unsigned mlo, const 
     gpu_stats.unseen += (d->nv - sent) / 3;
 }
 
+/* 2027-01-02: only the triangles that can show.  Destiny Islands from Riku's islet is 50,384 triangles; 9,684 lie outside the picture, 15,654 are turned
+ * away, and the chip takes as long for each as for one that is seen (the owner's console: 1.88 ms for 4,096 turned away, 1.84 for as many over the picture).
+ * The drawing thread has time to spare there, but not for each corner anew (that took 1.6 us a triangle, 56 ms a picture).  So what does not change is
+ * worked out once for each piece of the map and of a body: parts of up to 32 triangles that hang on one matrix, with the box around them, and of each
+ * triangle the way it faces and how far its plane lies from the box's middle, 8 bytes.  In a picture: a part outside goes as a whole; else the eye as
+ * whole numbers from the part's middle, and two instructions say on which side of a triangle's plane it is.  The triangles that stay keep their order,
+ * in a list of the picture's own.  One between two bones always stays.  A joined list of the map is new whenever the camera moves, its runs are not:
+ * cmdbuf.c says behind the list which they are (JC_LEN).
+ * A piece's memory may be another's the next time.  What it was made from is summed, and asked again when memory of its pages was freed (then for some
+ * pictures on: who had it may be drawn a last time after that), and when it was not in the picture before */
+#include <arm_acle.h>
+#define TRIM_IDX 98304u /* a picture's: 32,768 triangles that stay, of pieces that lost some */
+#define TRIM_MIN 72u
+#define TP_TRIS 32u
+#define TP_PIECES 4096u /* (a power of two) */
+#define TP_BUCKETS 2048u
+#define TP_NEW 3000u    /* triangles worked out in a picture at most */
+#define TP_NONE 0xFFFFu
+enum { KH1_PAGES = 64 }; /* (natdraw.h KH1_NATVB_PAGES) */
+typedef struct { float c[3], e[3], r; u8 n, mi, whole, pad; } TrimPart; /* whole: between bones, or no more than a few: as they are */
+typedef struct { const uint16_t *idx; const Vert *verts; u32 sum, epoch, tri; u16 part, parts, n, next, used, freed; u8 pa, pb, live; } TrimPiece;
+typedef struct { const float *m; u32 draw; float pl[5][4], ab[5][3], eye[3], side; } TrimView; /* of a matrix, in a draw: the picture's sides, and where the eye is */
+static TrimPiece *tp; /* a ring: the oldest makes way */
+static u16 *tp_bucket;
+static TrimPart *tp_part;
+static u32 (*tp_tri)[2];
+static u32 tp_tris, tp_parts, tp_head, tp_n, tp_tri_at, tp_part_at, trim_draw;
+static TrimView *trim_view;
+extern u8 *kh1_natvb_mem;
+extern u32 kh1_natvb_bytes;
+extern volatile u32 kh1_natvb_page_epoch[];
+static void trim_give(void) {
+    free(tp); free(tp_bucket); free(tp_part); free(tp_tri); free(trim_view); tp = NULL; tp_bucket = NULL; tp_part = NULL; tp_tri = NULL; trim_view = NULL;
+    linearFree(trim_ix[0]); linearFree(trim_ix[1]); trim_ix[0] = trim_ix[1] = NULL;
+    tp_head = tp_n = tp_tri_at = tp_part_at = 0;
+}
+static bool trim_take(void) {
+    if (tp) return true;
+    gpu_trim_wrong = getenv("KH1_N3DS_TRIMWRONG") != NULL;
+    trim_check = getenv("KH1_N3DS_TRIMCHECK") != NULL;
+    if ((int)(frame - trim_again) < 0) return false;
+    for (tp_tris = 49152; tp_tris >= 24576; tp_tris /= 2) {
+        tp_parts = tp_tris / 8;
+        tp = calloc(TP_PIECES, sizeof *tp); tp_bucket = malloc(TP_BUCKETS * 2); tp_part = malloc(tp_parts * sizeof *tp_part); tp_tri = malloc(tp_tris * 8); trim_view = calloc(64, sizeof *trim_view);
+        /* the textures fill what there is: some that were not drawn for a while make way */
+        { unsigned k, i; for (k = 0; k < 2; k++) for (i = 0; !(trim_ix[k] = linearAlloc(TRIM_IDX * 2)) && i < 24 && evict(false); i++) ; }
+        if (tp && tp_bucket && tp_part && tp_tri && trim_view && trim_ix[0] && trim_ix[1]) { memset(tp_bucket, 0xFF, TP_BUCKETS * 2); gpu_trim_back = 0; /* (a refusal of these is none of the game's) */ trim_since = frame; printf("kh1-n3ds: trim: room for %lu triangles\n", tp_tris); return true; }
+        trim_give();
+    }
+    trim_again = frame + 600;
+    return false;
+}
+static u32 trim_sum(const uint16_t *idx, const Vert *v, unsigned n) {
+    u32 h = n;
+    unsigned i;
+    for (i = 0; i < n * 3; i += 3) {
+        const u32 *w = (const u32 *)(const void *)&v[idx[i]];
+        h = (h ^ (idx[i] | (u32)idx[i + 1] << 16)) * 0x01000193u + idx[i + 2];
+        h = (h ^ w[0]) * 0x9E3779B1u + w[1];
+        h = (h ^ h >> 15 ^ w[2]) * 0x85EBCA6Bu + v[idx[i]].mi;
+    }
+    return h;
+}
+static unsigned trim_bucket(const uint16_t *idx, unsigned n) { return ((((u32)(uintptr_t)idx >> 1) + n) * 0x9E3779B1u) >> 21; }
+static void trim_drop_oldest(void) {
+    TrimPiece *o = &tp[tp_head];
+    u16 *at = &tp_bucket[trim_bucket(o->idx, o->n)];
+    while (*at != tp_head) at = &tp[*at].next;
+    *at = o->next;
+    o->live = 0;
+    tp_head = (tp_head + 1) & (TP_PIECES - 1);
+    tp_n--;
+}
+static unsigned trim_page(const void *p) { const u32 at = (u32)((const u8 *)p - kh1_natvb_mem), size = kh1_natvb_bytes / KH1_PAGES; return at < kh1_natvb_bytes && size ? at / size : 0; }
+/* room for so many in both rings: from the place after the newest on, past the end from the start, the oldest in the way gone */
+static bool trim_room(unsigned n, unsigned parts) {
+    if (n > tp_tris / 4 || parts > tp_parts / 4) return false;
+    if (tp_n == TP_PIECES) trim_drop_oldest();
+    if (tp_tri_at + n > tp_tris || tp_part_at + parts > tp_parts) {
+        const u32 t = tp_tri_at, q = tp_part_at;
+        /* (who lies behind the place they both leave goes too) */
+        while (tp_n && (tp[tp_head].tri >= t || tp[tp_head].part >= q)) trim_drop_oldest();
+        tp_tri_at = tp_part_at = 0;
+    }
+    while (tp_n && ((tp[tp_head].tri >= tp_tri_at && tp[tp_head].tri < tp_tri_at + n) || (tp[tp_head].part >= tp_part_at && tp[tp_head].part < tp_part_at + parts))) trim_drop_oldest();
+    return true;
+}
+static void trim_work_out(TrimPiece *p) {
+    const Vert *v = p->verts;
+    const uint16_t *idx = p->idx;
+    unsigned i, j, a, n;
+    TrimPart *b = &tp_part[p->part];
+    u32 (*T)[2] = &tp_tri[p->tri];
+    for (i = 0; i < p->n; i += n, b++, T += n) {
+        const u8 bone = v[idx[i * 3]].mi & 63;
+        const bool one = (v[idx[i * 3 + 1]].mi & 63) == bone && (v[idx[i * 3 + 2]].mi & 63) == bone;
+        float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f }, k;
+        for (n = 1; n < TP_TRIS && i + n < p->n; n++) { /* as far as they hang on the same, or on none alone */
+            const uint16_t *t = &idx[(i + n) * 3];
+            const u8 x = v[t[0]].mi & 63;
+            const bool o = (v[t[1]].mi & 63) == x && (v[t[2]].mi & 63) == x;
+            if (o != one || (one && x != bone)) break;
+        }
+        b->n = (u8)n; b->mi = bone; b->whole = !one ? 1 : n < 2 ? 2 : 0; b->pad = 0;
+        if (b->whole) { memset(T, 0, n * 8); continue; }
+        for (j = i * 3; j < (i + n) * 3; j++) {
+            const float q[3] = { v[idx[j]].x, v[idx[j]].y, v[idx[j]].z };
+            for (a = 0; a < 3; a++) { if (q[a] < lo[a]) lo[a] = q[a]; if (q[a] > hi[a]) hi[a] = q[a]; }
+        }
+        for (a = 0; a < 3; a++) { b->c[a] = (hi[a] + lo[a]) * 0.5f; b->e[a] = (hi[a] - lo[a]) * 0.5005f + 1e-3f; }
+        b->r = b->e[0] + b->e[1] + b->e[2]; /* (no plane through the box is farther from its middle) */
+        k = 32767 / b->r;
+        for (j = 0; j < n; j++) {
+            const Vert *A = &v[idx[(i + j) * 3]], *B = &v[idx[(i + j) * 3 + 1]], *C = &v[idx[(i + j) * 3 + 2]];
+            const float ux = B->x - A->x, uy = B->y - A->y, uz = B->z - A->z, vx = C->x - A->x, vy = C->y - A->y, vz = C->z - A->z;
+            const float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, l = nx * nx + ny * ny + nz * nz;
+            s32 q[4] = { 0, 0, 0, 0 };
+            if (l > 0) { /* (no surface: 0, it stays) */
+                const float m = 1 / __builtin_sqrtf(l), h = (nx * (A->x - b->c[0]) + ny * (A->y - b->c[1]) + nz * (A->z - b->c[2])) * m;
+                q[0] = (s32)__builtin_floorf(nx * m * 32767 + 0.5f); q[1] = (s32)__builtin_floorf(ny * m * 32767 + 0.5f); q[2] = (s32)__builtin_floorf(nz * m * 32767 + 0.5f); q[3] = -(s32)__builtin_floorf(h * k + 0.5f);
+                for (a = 0; a < 4; a++) q[a] = q[a] > 32767 ? 32767 : q[a] < -32767 ? -32767 : q[a];
+            }
+            T[j][0] = (u32)(q[0] & 0xFFFF) | (u32)q[1] << 16;
+            T[j][1] = (u32)(q[2] & 0xFFFF) | (u32)q[3] << 16;
+        }
+    }
+}
+static unsigned trim_count_parts(const uint16_t *idx, const Vert *v, unsigned n) {
+    unsigned i, k = 0, parts = 0, was = ~0u;
+    for (i = 0; i < n; i++, k++) {
+        const unsigned x = v[idx[i * 3]].mi & 63, o = (v[idx[i * 3 + 1]].mi & 63) == x && (v[idx[i * 3 + 2]].mi & 63) == x ? x : 64;
+        if (o != was || k == TP_TRIS) { parts++; k = 0; was = o; }
+    }
+    return parts;
+}
+/* what is known of a piece; NULL: nothing (yet) */
+static const TrimPiece *trim_piece(const uint16_t *idx, const Vert *v, unsigned n) {
+    const unsigned k = trim_bucket(idx, n);
+    unsigned i, parts;
+    u32 epoch;
+    TrimPiece *p;
+    for (i = tp_bucket[k]; i != TP_NONE; i = tp[i].next) if (tp[i].idx == idx && tp[i].n == n && tp[i].verts == v) break;
+    if (i != TP_NONE) {
+        p = &tp[i];
+        epoch = kh1_natvb_page_epoch[p->pa] + kh1_natvb_page_epoch[p->pb];
+        if (epoch != p->epoch) { p->epoch = epoch; p->freed = (u16)frame; }
+        if ((u16)(frame - p->used) > 1 || (u16)(frame - p->freed) < 8) { /* is it still the same */
+            gpu_trim_why[4][0]++; gpu_trim_why[4][1] += n;
+            if (trim_sum(idx, v, n) != p->sum) {
+                if (trim_count_parts(idx, v, n) != p->parts) { p->used = (u16)(frame - 2); return NULL; } /* (its place is too small or large: it goes with its turn) */
+                p->sum = trim_sum(idx, v, n);
+                trim_work_out(p);
+                tp_made += n;
+            }
+        }
+        p->used = (u16)frame;
+        return p;
+    }
+    if (tp_made > TP_NEW) { gpu_trim_why[2][0]++; gpu_trim_why[2][1] += n; return NULL; }
+    parts = trim_count_parts(idx, v, n);
+    if (!trim_room(n, parts)) return NULL;
+    i = (tp_head + tp_n) & (TP_PIECES - 1);
+    p = &tp[i];
+    p->idx = idx; p->verts = v; p->n = (u16)n; p->parts = (u16)parts; p->tri = tp_tri_at; p->part = (u16)tp_part_at;
+    p->pa = (u8)trim_page(idx); p->pb = (u8)trim_page(v);
+    p->epoch = kh1_natvb_page_epoch[p->pa] + kh1_natvb_page_epoch[p->pb];
+    p->used = p->freed = (u16)frame; p->live = 1;
+    p->sum = trim_sum(idx, v, n);
+    p->next = tp_bucket[k]; tp_bucket[k] = (u16)i;
+    tp_n++; tp_tri_at += n; tp_part_at += parts;
+    trim_work_out(p);
+    tp_made += n;
+    return p;
+}
+static const TrimView *trim_see(const float *m, unsigned bone, unsigned cull) {
+    TrimView *w = &trim_view[bone];
+    unsigned i, k;
+    if (w->draw == trim_draw) return w;
+    w->draw = trim_draw;
+    for (i = 0; i < 4; i++) { w->pl[0][i] = m[12 + i] + m[i]; w->pl[1][i] = m[12 + i] - m[i]; w->pl[2][i] = m[12 + i] + m[4 + i]; w->pl[3][i] = m[12 + i] - m[4 + i]; w->pl[4][i] = m[12 + i]; }
+    for (k = 0; k < 5; k++) for (i = 0; i < 3; i++) w->ab[k][i] = __builtin_fabsf(w->pl[k][i]);
+    w->side = 0;
+    if (cull) { /* where the eye is among the part's own corners: the point where the picture's x, y and w are all 0 */
+        const float *x = m, *y = m + 4, *z = m + 12;
+        const float yw[3] = { y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0] };
+        const float wx[3] = { z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0] };
+        const float xy[3] = { x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0] };
+        const float det = x[0] * yw[0] + x[1] * yw[1] + x[2] * yw[2];
+        if (__builtin_fabsf(det) > 1e-12f) {
+            const float k_ = -1 / det;
+            for (i = 0; i < 3; i++) w->eye[i] = (x[3] * yw[i] + y[3] * wx[i] + z[3] * xy[i]) * k_;
+            w->side = (det > 0) == (cull == 1) ? 1 : -1; /* (1: what has the eye before its plane is turned away) */
+            if (gpu_trim_wrong) w->side = -w->side;
+        }
+    }
+    return w;
+}
+/* a piece's triangles as they stand in a list (from), those that can show on to o */
+static u16 *trim_go(const TrimPiece *p, const uint16_t *from, const float *mats, unsigned mlo, unsigned nmat, unsigned cull, u16 *o) {
+    const TrimPart *b = &tp_part[p->part], *const end = b + p->parts;
+    const u32 *T = tp_tri[p->tri];
+    for (; b < end; from += b->n * 3u, T += b->n * 2u, b++) {
+        const unsigned n = b->n;
+        const TrimView *w;
+        unsigned q, t;
+        gpu_trim_why[5][0]++;
+        if (b->whole || b->mi < mlo || b->mi >= nmat) { gpu_trim_why[3][b->whole == 2] += n; memcpy(o, from, n * 6); o += n * 3; continue; }
+        w = trim_see(mats + ((int)b->mi - (int)mlo) * 16, b->mi, cull);
+        if (n > 5) {
+            for (q = 0; q < 5; q++) if (w->pl[q][0] * b->c[0] + w->pl[q][1] * b->c[1] + w->pl[q][2] * b->c[2] + w->pl[q][3] + w->ab[q][0] * b->e[0] + w->ab[q][1] * b->e[1] + w->ab[q][2] * b->e[2] < 0) break;
+            if (q < 5) { gpu_trim_n[3] += n; continue; }
+        }
+        if (w->side == 0) { memcpy(o, from, n * 6); o += n * 3; continue; }
+        {
+            const float ex = w->eye[0] - b->c[0], ey = w->eye[1] - b->c[1], ez = w->eye[2] - b->c[2];
+            float far_ = __builtin_fabsf(ex) > __builtin_fabsf(ey) ? __builtin_fabsf(ex) : __builtin_fabsf(ey), sc;
+            const u32 *X = T;
+            const uint16_t *f_ = from;
+            u16 *const was = o;
+            u32 E0, E1;
+            if (__builtin_fabsf(ez) > far_) far_ = __builtin_fabsf(ez);
+            if (b->r > far_) far_ = b->r;
+            sc = 16383 / far_ * w->side;
+            E0 = (u32)((s32)(ex * sc) & 0xFFFF) | (u32)(s32)(ey * sc) << 16;
+            E1 = (u32)((s32)(ez * sc) & 0xFFFF) | (u32)(s32)(b->r * sc) << 16;
+            /* how far before its plane the eye is, x 32767 x sc: each sum is below 2^31; what rounding can make of it is below 2^17 */
+            for (t = n; t; t--, X += 2, f_ += 3) {
+                const s32 f = __smlad((int32_t)X[1], (int32_t)E1, __smuad((int32_t)X[0], (int32_t)E0));
+                o[0] = f_[0]; o[1] = f_[1]; o[2] = f_[2];
+                if (f <= 131072) o += 3;
+            }
+            gpu_trim_n[4] += n - (unsigned)(o - was) / 3;
+        }
+    }
+    return o;
+}
+/* (a test: each one left out once more, by its three corners: outside by the same side, or turned away as the chip culls) */
+static void trim_prove(const Kf3Draw *d, const float *mats, unsigned mlo, const Vert *v, const uint16_t *idx, const u16 *w, const u16 *o, unsigned list) {
+    unsigned i, k, row;
+    for (i = 0; i + 2 < d->nv; i += 3) {
+        const uint16_t *t = idx + i;
+        double c[3][3], a;
+        unsigned all = 15;
+        if (w < o && w[0] == t[0] && w[1] == t[1] && w[2] == t[2]) { w += 3; continue; }
+        for (k = 0; k < 3; k++) {
+            const Vert *q = &v[t[k]];
+            const float *m = mats + ((int)(q->mi & 63) - (int)mlo) * 16;
+            for (row = 0; row < 3; row++) { const float *g = m + (row == 2 ? 12 : row * 4); c[k][row] = (double)g[0] * q->x + (double)g[1] * q->y + (double)g[2] * q->z + g[3]; }
+            all &= (c[k][0] > c[k][2]) | (c[k][0] < -c[k][2]) << 1 | (c[k][1] > c[k][2]) << 2 | (c[k][1] < -c[k][2]) << 3;
+        }
+        if (c[0][2] < 0 && c[1][2] < 0 && c[2][2] < 0) all = 15;
+        a = c[0][0] * (c[1][1] * c[2][2] - c[1][2] * c[2][1]) - c[0][1] * (c[1][0] * c[2][2] - c[1][2] * c[2][0]) + c[0][2] * (c[1][0] * c[2][1] - c[1][1] * c[2][0]);
+        gpu_trim_why[6][0]++;
+        if (!all && !(d->cull == 1 ? a <= 0 : d->cull == 2 ? a >= 0 : 0) && gpu_trim_why[7][0]++ < 12)
+            printf("kh1-trim: picture %u: dropped wrongly: cull %u, area %g, w %g %g %g, x %g %g %g, piece of %u, list %u, form %u\n", frame, d->cull, a, c[0][2], c[1][2], c[2][2], c[0][0], c[1][0], c[2][0], d->nv / 3, list, d->vert);
+    }
+    if (w != o) printf("kh1-trim: picture %u: the list is not in its order\n", frame);
+}
+/* the list without them, its length; ~0 if it is to be drawn as before */
+static unsigned trim(const Kf3Draw *d, const float *mats, unsigned mlo, const Vert *v, const uint16_t *idx, u32 list, u16 **to) {
+    const u64 t0 = svcGetSystemTick();
+    u16 *o, *o0;
+    unsigned at = 0;
+    if (!trim_take()) return ~0u;
+    if (trim_at + d->nv + 3 > TRIM_IDX) { gpu_trim_n[6]++; return ~0u; }
+    if (!++trim_draw) trim_draw = 1;
+    o = o0 = trim_ix[frame & 1] + trim_at;
+    if (list) { /* run for run */
+        const u32 *t = (const u32 *)(const void *)(idx + ((d->nv + 1u) & ~1u));
+        for (; at < d->nv; t += 2) {
+            const uint16_t *own = (const uint16_t *)t[0];
+            const unsigned n = t[1];
+            const TrimPiece *p = NULL;
+            if (!n || n % 3 || at + n > d->nv) { gpu_trim_why[1][0]++; gpu_trim_why[1][1] += d->nv / 3; return ~0u; } /* (never seen: not a table) */
+            if (n >= 9) p = trim_piece(own, v + ((int)idx[at] - (int)own[0]), n / 3);
+            if (p) o = trim_go(p, idx + at, mats, mlo, d->nmat, d->cull, o);
+            else { memcpy(o, idx + at, n * 2); o += n; }
+            at += n;
+        }
+    } else {
+        const TrimPiece *p = d->nv / 3 <= 0xFFFF ? trim_piece(idx, v, d->nv / 3) : NULL;
+        if (!p) return ~0u;
+        o = trim_go(p, idx, mats, mlo, d->nmat, d->cull, o);
+    }
+    if (trim_check) trim_prove(d, mats, mlo, v, idx, o0, o, list);
+    if ((unsigned)(o - o0) != d->nv) trim_at += (unsigned)(o - o0); /* (all of them stay: its own list is drawn, and this place is the next one's) */
+    trim_out += (d->nv - (unsigned)(o - o0)) / 3;
+    gpu_trim_n[1]++; gpu_trim_n[2] += d->nv / 3;
+    gpu_trim_n[7] += (unsigned)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000));
+    *to = (unsigned)(o - o0) != d->nv ? o0 : (u16 *)(uintptr_t)idx;
+    return (unsigned)(o - o0);
+}
+
 static u32 kept_list; /* the draw's list's number, 0 none */
 
 /* 2026-12-31: a character's kept shapes, of several matrices, had no such test: every body in the room went to the chip whichever way the camera looked (the
@@ -2399,7 +2729,22 @@ static void kept(const Kf3Draw *d, int pal, const float *mats, unsigned mlo, con
     feed(verts);
     if (sp) use(&short_prog[sp]);
     else use(d->vert >= KF3_VERT_MAP && d->vert < KF3_VERT_MAP + 7 ? &map_prog : &prog); /* (a map piece's fog and scroll are the chip's) */
-    if (kept_list && gpu_parts && !gpu_trying && d->nv >= PART && (parts = parts_of(d, kept_list, verts, idx)) && parts->n && parts->mi >= mlo && parts->mi < d->nmat) {
+    parts = kept_list && gpu_parts && !gpu_trying && d->nv >= PART ? parts_of(d, kept_list, verts, idx) : NULL;
+    if (parts && !(parts->n && parts->mi >= mlo && parts->mi < d->nmat)) parts = NULL;
+    if (trim_now && d->nv < TRIM_MIN) { gpu_trim_why[0][0]++; gpu_trim_why[0][1] += d->nv / 3; }
+    if (trim_now && d->nv >= TRIM_MIN && !gpu_trying && !gpu_trial) {
+        u16 *few;
+        const unsigned n = trim(d, mats, mlo, verts, idx, kept_list, &few);
+        if (n != ~0u) {
+            if (n && !list_room()) { left_out(d, "the command list is full"); return; }
+            if (n) { C3D_DrawElements(GPU_TRIANGLES, (int)n, C3D_UNSIGNED_SHORT, few); gpu_stats.batches++; }
+            gpu_stats.tris += n / 3; gpu_stats.kept += n / 3; gpu_stats.unseen += d->nv / 3 - n / 3;
+            kh1_n3ds_phase = 3;
+            gpu_stats.draws++;
+            return;
+        }
+    }
+    if (parts) {
         draw_parts(d, mats, mlo, parts, idx);
         kh1_n3ds_phase = 3;
         gpu_stats.draws++;
@@ -2971,6 +3316,7 @@ void gpu_frame_end(bool show, u32 shade) {
     over_tgt = -1;
     film = NULL;
     GSPGPU_FlushDataCache(vb, vn * sizeof(Vert));
+    if (trim_at) GSPGPU_FlushDataCache(trim_ix[frame & 1], trim_at * 2);
     if (ring) GSPGPU_FlushDataCache(ring, (u32)((u8 *)(spare_at > spare ? spare_at : spare) - (u8 *)ring)); /* the vertices, the joined draws' indices, the cut runs: one call */
     ring = NULL;
     spare = spare_at = spare_end = NULL;
