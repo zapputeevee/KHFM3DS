@@ -323,6 +323,7 @@ bool queue_eyes_room(bool want) {
     for (i = 0; i < 3; i++) { linearFree(right_fb[i]); right_fb[i] = NULL; }
     return false;
 }
+unsigned queue_shown(void) { return seen; }
 void queue_eyes_from(void) { C3D_FrameSplit(0); eyes_from = eyes_to = pic[at].q.numEntries; }
 void queue_eyes_to(void) { C3D_FrameSplit(0); eyes_to = pic[at].q.numEntries; }
 bool queue_eyes_turn(C3D_RenderTarget *screen, u32 *const *flip, unsigned n) {

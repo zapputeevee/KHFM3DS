@@ -21,6 +21,7 @@ extern unsigned queue_beat;
  * a shift by depth was sent, its w and, two words on, its z: their signs are turned.  _turn: the left one goes to the screen's memory; false: no room, one for both */
 bool queue_eyes_room(bool want);  /* the right eye's three buffers, 844 KiB, made or given back; false: there are none */
 void queue_eyes_from(void), queue_eyes_to(void);
+unsigned queue_shown(void); /* the number of the picture on the screen: its buffer stays as it is until the next one's is shown */
 bool queue_eyes_turn(C3D_RenderTarget *screen, u32 *const *flip, unsigned n);
 #include "seen.h"
 extern volatile unsigned queue_spare, queue_spares; /* the least a picture was done before it was seen, us, of the last 48; how many such */

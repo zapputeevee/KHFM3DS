@@ -55,4 +55,10 @@ KH1_OFFSET(D_0000AC20, 0xAC20);
 
 /* GS PMODE (0x12000000): src/screen/fade.c's func_00113ab0 writes 0x22 there.  A plain word
  * off the EE until gs.h takes the write (the renderer's final pass reads PMODE). */
+#ifdef KH1_N3DS
+/* (2027-01-01: not in this file's .bss, where these 8 bytes came first and kh1_memmap, which starts at a multiple of 0x40000, a whole 0x40000 later:
+ * 256 KiB of a console that has none to spare) */
+u64 D_12000000 __attribute__((section(".data")));
+#else
 u64 D_12000000;
+#endif

@@ -296,7 +296,10 @@ static u8 *screen_grab(u32 side) { /* 400 rows of 240 dots, a copy; side: 0x4004
     u32 at[4] = { 0, 0, 0, 0 }, form = 0, stride = 0, pa;
     const u8 *p;
     u8 *own;
-    int x;
+    int x, again = 0;
+    u32 nr;
+once_more: /* (read while the next picture took its place, a copy is half of each: a test's right eye, 2027-01-01) */
+    nr = queue_shown();
     GSPGPU_ReadHWRegs(side, at, 8);
     GSPGPU_ReadHWRegs(0x400478, &at[2], 4);
     GSPGPU_ReadHWRegs(0x400470, &form, 4);
@@ -309,6 +312,8 @@ static u8 *screen_grab(u32 side) { /* 400 rows of 240 dots, a copy; side: 0x4004
     if ((form & 7) != 1 || stride < 720 || !(own = malloc(720 * 400))) return NULL; /* RGB8 */
     GSPGPU_InvalidateDataCache(p, stride * 400);
     for (x = 0; x < 400; x++) memcpy(own + x * 720, p + (u32)x * stride, 720);
+    if (queue_shown() != nr && again++ < 6) { free(own); goto once_more; }
+    if (again) printf("kh1-n3ds: the screen: read %d times%s\n", again + (again < 7), again < 7 ? "" : ", and never in one piece");
     return own;
 }
 static bool screen_save(const char *path, u8 *p) {
