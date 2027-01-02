@@ -1486,6 +1486,36 @@ index ce2b2686..164d2b13 100644
  }
  #undef D_002BC1B0
  
+diff --git a/src/screen/display.c b/src/screen/display.c
+index 40bb8139..3baa043d 100644
+--- a/src/screen/display.c
++++ b/src/screen/display.c
+@@ -250,12 +250,23 @@ void func_001104c0(void) {
+ extern f32 D_002BBE00;
+ extern s32 D_002BC740;
+ void func_0010c348(void);
++#ifdef KH1_N3DS
++/* port, the New 3DS: how many more vblanks a step waits for (D_002BBE0C: one in the field, so 30 pictures a second), none of them with 60 allowed
++ * (host/n3ds/sixty.h); the step is scaled by the vblanks it took, as it always was */
++s32 kh1_step_waits(s32 waits);
++void kh1_step_ends(void);
++#else
++#define kh1_step_waits(n) (n)
++#define kh1_step_ends()
++#endif
+ void func_001104e0(void) {
+     s32 i;
++    const s32 waits = kh1_step_waits(D_002BBE0C);
+     func_0010c348();
++    kh1_step_ends();
+     D_002BBDFC = (f32)D_004D90F4 * D_002BBDEC;
+-    if (D_004D90F4 < D_002BBE0C + 1) {
+-        for (i = 0; i < D_002BBE0C; i++) {
++    if (D_004D90F4 < waits + 1) {
++        for (i = 0; i < waits; i++) {
+             func_0010c348();
+             D_002BBDFC = (f32)D_004D90F4 * D_002BBDEC;
+         }
 diff --git a/src/sound/objse.nostrict.c b/src/sound/objse.nostrict.c
 index af140f33..ed8f8a28 100644
 --- a/src/sound/objse.nostrict.c

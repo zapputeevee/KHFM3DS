@@ -2299,6 +2299,13 @@ void kh1_host_vblank(void) {
         n = vb_pat[vb_pat_i++ % vb_pat_n];
         if (n == 0) n = D_002BBE0C + 1;
     }
+#ifdef KH1_N3DS
+    else {
+        extern volatile int kh1_step_free;
+        extern int kh1_step_due(void);
+        if (kh1_step_free && D_004D90F4 == 0) n = kh1_step_due(); /* (host/n3ds/sixty.h) */
+    }
+#endif
     vb_hooks++;
     vb_given += (u32)n;
     vblank_one();

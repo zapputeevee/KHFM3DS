@@ -11,6 +11,7 @@
 
 #define FM_DIR "sdmc:/3ds/kh1/fieldmaps/"
 enum { W = 320, H = 240, TOP = 58, END = 205 };
+void *kh1_n3ds_keep_alloc(unsigned long n); /* main.c */
 
 /* the game's: the player, and the room's main floor (src/coll/mapdata.c func_00105288).  Not D_002A6238 and its like: the game points those at
  * a second, simpler floor for a moment every frame */
@@ -100,6 +101,129 @@ static bool load_(const char *name) {
     return ok;
 }
 static bool load(const char *name) { bool ok; fine_there = false; kh1_n3ds_card(CARD_MAP); ok = load_(name); kh1_n3ds_card(0); return ok; }
+/* ---- a chart of the port's own (the owner, 2027-01-02: "add the minimap", for the players, who have none on the card): drawn from the floor the game has in
+ * memory, off the player's own disc, in the owner's design (roommap.h), when the card has no chart for the room.  On the writer's thread, in the dark between
+ * two rooms: a tenth to half a second of what the drawing leaves over, once a room */
+#include "roommap.h"
+#include "roomnames.h"
+#include "maptext.h"
+#include "mapframe.h"
+static int words(const char *s, const MapLetter *l, const u8 *pts, int x, int y, u16 colour, bool show) { /* from x, standing on y; how long it is */
+    int at = x * 4;
+    for (; *s; s++) {
+        const MapLetter *c = &l[(u8)*s == 0x7F ? 95 : (u8)*s - 32];
+        if (show) for (int v = 0; v < c->h; v++) for (int u = 0; u < c->w; u++) {
+            const int i = v * c->w + u, X = (at >> 2) + c->left + u, Y = y + c->top + v;
+            const u32 a = pts[c->at + (i >> 1)] >> ((i & 1) * 4) & 15;
+            u16 *o;
+            if (!a || X < 0 || X >= W || Y < 0 || Y >= H) continue;
+            o = &fm.pixels[Y * W + X];
+            *o = (u16)(((colour >> 11) * a + (*o >> 11) * (15 - a)) / 15 << 11 | ((colour >> 5 & 63) * a + (*o >> 5 & 63) * (15 - a)) / 15 << 5 | ((colour & 31) * a + (*o & 31) * (15 - a)) / 15);
+        }
+        at += c->wide;
+    }
+    return (at >> 2) - x;
+}
+static void around(const RoomName *r) { /* the header with the names, the bar below */
+    const u16 *q = map_frame;
+    unsigned n = 0;
+    for (; q < map_frame + sizeof map_frame / sizeof *map_frame; q += 2) for (unsigned i = 0; i < q[0]; i++, n++) fm.pixels[n < TOP * W ? n : n + (END - TOP) * W] = q[1];
+    words("Sora", map_word, map_word_points, 25, 227, 0xFF9A, true);
+    words("Zoom", map_low, map_low_points, 246, 227, 0xFF9A, true);
+    if (!r) return;
+    words(room_worlds[r->world], map_world, map_world_points, 13, 15, 0xF64F, true);
+    if (words(r->name, map_big, map_big_points, 0, 0, 0, false) <= 296) words(r->name, map_big, map_big_points, 12, 39, 0xFF9A, true);
+    else if (words(r->name, map_mid, map_mid_points, 0, 0, 0, false) <= 296) words(r->name, map_mid, map_mid_points, 12, 38, 0xFF9A, true);
+    else words(r->name, map_low, map_low_points, 12, 37, 0xFF9A, true);
+}
+typedef struct { s16 v[4], x; u8 act, y; float z; u32 kind; } Face; /* a piece of the room's collision */
+static u32 hash(const u8 *p, size_t n, u32 h);
+static bool same_room(const char *name) {
+    char key[32];
+    u32 h;
+    if (!D_002A6274 || !D_002A6288 || D_002A6294 <= 0 || D_002A6294 > 65535 || D_002A6298 <= 0 || D_002A6298 > 65535) return false;
+    h = hash((const u8 *)D_002A6288, 12, 2166136261u); h = hash(D_002A6274, 8, h); h = hash(D_002A6274 + (D_002A6294 - 1) * 20, 8, h);
+    snprintf(key, sizeof key, "%04x-%04x-%08lx.map", (unsigned)D_002A6294, (unsigned)D_002A6298, h);
+    return !strcmp(key, name);
+}
+static int make_again; /* ticks until it is tried once more: there was no room for it */
+static bool make(const char *name) {
+    const RoomName *r = NULL;
+    const Face *f = (const Face *)D_002A6274;
+    const float (*c)[3] = (const float (*)[3])(uintptr_t)D_002A6288;
+    const int nf = D_002A6294, nc = D_002A6298;
+    const u64 t0 = svcGetSystemTick();
+    unsigned a, b;
+    unsigned long h;
+    int np = 0, ne = 0, pass, i, k;
+    float most = 0;
+    double mx = 0, mz = 0;
+    RmWork *w;
+    RmPiece *p = NULL;
+    RmEvent *e = NULL;
+    bool ok = false;
+    make_again = 0;
+    if (!same_room(name) || sscanf(name, "%4x-%4x-%8lx", &a, &b, &h) != 3) return false;
+    for (i = 0; i < (int)(sizeof room_names / sizeof *room_names) && !r; i++) if (room_names[i].pieces == a && room_names[i].corners == b && room_names[i].hash == h) r = &room_names[i];
+    w = kh1_n3ds_keep_alloc(sizeof *w); /* (what is only nice to have never takes the block set aside for the game) */
+    { static int no = -1; if (no < 0) no = getenv("KH1_N3DS_MAPFAIL") ? atoi(getenv("KH1_N3DS_MAPFAIL")) : 0; if (no > 0) { no--; free(w); w = NULL; } } /* (a test: as if there were no memory, so many times) */
+    if (w) e = kh1_n3ds_keep_alloc(RM_EVENTS * sizeof *e);
+    if (e) for (pass = 0; pass < 2; pass++) { /* how many and how far they reach; then they */
+        int n = 0;
+        long corners = 0;
+        ne = 0;
+        for (i = 0; i < nf; i++) {
+            const Face *q = &f[i];
+            const float *v[4];
+            int m = 0;
+            for (k = 0; k < 4; k++) if (q->v[k] >= 0 && q->v[k] < nc) v[m++] = c[q->v[k]];
+            if (m < 3) continue;
+            if (q->act) {
+                const unsigned s = q->act - 100u;
+                if (!r || q->act < 100 || s > 127 || !(room_doors[r->file][s >> 5] >> (s & 31) & 1) || ne == RM_EVENTS) continue;
+                if (pass) { e[ne].n = (u8)m; e[ne].act = q->act; }
+            } else {
+                const float ax = v[1][0] - v[0][0], ay = v[1][1] - v[0][1], az = v[1][2] - v[0][2], bx = v[2][0] - v[0][0], by = v[2][1] - v[0][1], bz = v[2][2] - v[0][2];
+                const float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx, l = sqrtf(nx * nx + ny * ny + nz * nz);
+                if (!(l >= 1) || ny < .6f * l || ny > 8e6f) continue; /* (a wall; a lid over it all) */
+                if (r && r->sea && (q->kind == 0x10150 || q->kind == 0x20290100 || q->kind == 0x280000)) continue;
+                if (pass && n == np) break;
+                if (pass) p[n].n = (u8)m;
+            }
+            for (k = 0; k < m; k++) {
+                for (int j = 0; j < 3; j++) {
+                    if (!pass) most = fmaxf(most, fabsf(v[k][j]));
+                    else (q->act ? e[ne].p[k] : p[n].p[k])[j] = (s16)lrintf(v[k][j] / w->k);
+                }
+                if (pass && !q->act) { mx += p[n].p[k][0]; mz += p[n].p[k][2]; corners++; }
+            }
+            if (q->act) ne++; else n++;
+        }
+        if (pass) { np = n; if (corners) { mx /= corners; mz /= corners; } break; }
+        np = n;
+        if (!np || !(most < 1e7f) || !(p = kh1_n3ds_keep_alloc((size_t)np * sizeof *p))) break;
+        w->k = roommap_unit(most);
+    }
+    if (p && same_room(name)) {
+        w->run = (RmRun *)(void *)fm.pixels; w->run2 = w->run + RM_RUNS;
+        fine_there = false;
+        roommap_doors(w, e, ne, (float)mx, (float)mz);
+        ok = roommap_draw(w, p, np, &fm.pixels[TOP * W], fine.px, fine.pal);
+    }
+    if (ok) {
+        around(r);
+        fm.ox = w->ox; fm.oy = w->oy + TOP; fm.scale = w->f / w->k;
+        fm.dirty = true; fm.zoom = false;
+        legend();
+        __dmb();
+        fine_there = true;
+    }
+    printf("kh1-n3ds: field map: %s drawn from the disc: %s, %d pieces of floor, %d doors, %lu ms%s\n", name, ok ? r ? r->name : "a room with no name here" : p ? "NOTHING" : "no room for it", np, w ? w->ndoor : 0,
+           (unsigned long)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000)), ok ? "" : p || !np ? "" : ", again later");
+    if (!p && (np || !w || !e)) make_again = 40;
+    free(p); free(e); free(w);
+    return ok;
+}
 /* no chart for where he is, or no room at all (one being loaded, a film): the title's picture, dimmed (the owner's wish: never "no area map") */
 static void crown(void) {
     kh1_title_into(fm.pixels);
@@ -353,6 +477,7 @@ static bool tick(void) {
         if (step_ == STEADY || step_ == COMES) { step_ = GOING; step_n = 0; }
         else if (step_ == HEART && live) { light = 16; if (heart()) step_n = 0; } /* (its name now known: it stays a moment longer) */
     }
+    if (step_ == STEADY && make_again && goal_live && !fm.there && !--make_again) { step_ = GOING; step_n = 0; } /* (there was no memory for the map: once more) */
     if (step_ != STEADY) {
         step_n++;
         switch (step_) {
@@ -365,6 +490,11 @@ static bool tick(void) {
                 light = 0;
                 fm.there = goal_live && load(goal);
                 if (fm.there) load_fine(goal);
+                else if (goal_live) { /* (the crowned heart stands there while the port draws: nothing else writes on the screen meanwhile) */
+                    crown(); light = 12; draw();
+                    fm.there = make(goal);
+                    light = 0;
+                }
                 if (goal_live) printf("kh1-n3ds: field map: %s %s\n", goal, fm.there ? "shown" : "has no chart");
                 if (!fm.there) crown();
                 step_ = COMES;

@@ -237,6 +237,27 @@ unsigned gpu_trim_gone;
 unsigned gpu_trim_n[8]; /* pictures, pieces, triangles looked at, outside, turned away, between the pixels, no room, us */
 static unsigned trim_out, trim_was;
 static bool trim_now, zoomed;
+/* When it is worth it (2027-01-02).  From 14,000 triangles on it cost the drawing's thread 8 to 12 ms a picture, and at the beach more pictures came late for
+ * that than without.  The owner's console has the chip done with 20,000 triangles in 14 ms and with 30,000 in 21 in the mean (2,273 lines of its logs), with
+ * a picture's 33 to do it in.  So the chip's own time is asked: what it took for how many lately, and by that what this picture would take whole.
+ * KH1_N3DS_TRIM=n as before, from n triangles on; KH1_N3DS_CHIPAS=n, a test: as if the chip took n ns a triangle (the emulator's takes none) */
+bool gpu_trim_auto = true;
+int gpu_chip_as;
+static struct { float ms, tris; } chip_lately[2]; /* of pictures for one eye, for two */
+float gpu_chip_would;  /* ms, this picture whole (the log's) */
+enum { TRIM_ON_MS = 24, TRIM_OFF_MS = 20, TRIM_LEAST = 12000 };
+static bool trim_wanted(bool two, unsigned tris, unsigned whole) {
+    static bool on;
+    const float ms = gpu_chip_as ? (float)tris * (float)gpu_chip_as * 1e-6f + 2.3f : C3D_GetDrawingTime();
+    if (tris > 4000 && ms > 0 && ms < 120) { /* (the time is of a picture or two before: in the mean it comes to the same) */
+        const float k = chip_lately[two].tris > 0 ? 0.1f : 1;
+        chip_lately[two].ms += (ms - chip_lately[two].ms) * k;
+        chip_lately[two].tris += ((float)tris - chip_lately[two].tris) * k;
+    }
+    gpu_chip_would = chip_lately[two].tris > 0 ? chip_lately[two].ms * (float)whole / chip_lately[two].tris : 0;
+    on = whole >= (two ? TRIM_LEAST / 2 : TRIM_LEAST) && gpu_chip_would > (on ? TRIM_OFF_MS : TRIM_ON_MS);
+    return on;
+}
 static bool near_unwanted; /* a target found no room in the chip's memory: the corners there give way (near_turn) */
 static void *near_there_;  /* (near_mem, below) */
 static bool near_makes_room; /* textures are being put out for them: none goes in */
@@ -387,7 +408,8 @@ static bool evict(bool vram) {
  * went, this picture made it anew, in full and not yet compressed (four times the size), and that pushed out the next.  7 ms a picture, 30 at worst, and the
  * command menu, drawn last, had no boxes.  So what the last two pictures drew with stays: a new one of the scene's is made smaller instead, which ends the
  * round; the compressing then frees the room, and it is made whole (texture_, below).  The display's own may push out one of the scene's */
-static int keep_used = -1; /* OFF but for KH1_N3DS_KEEPUSED=1, a test, until it is proven */
+static int keep_used = -1; /* on since 2027-01-02 (the manor, three runs each: pictures more than two vblanks late 31 before, 13 with it, the slowest 263 ms and 145; five other fights the
+                            * same, no texture other than it was made); KH1_N3DS_KEEPUSED=0, a test: the longest unused goes, as before */
 static bool old_goes(unsigned age, bool scene) {
     Tex *o = NULL;
     unsigned i;
@@ -399,7 +421,7 @@ static bool old_goes(unsigned age, bool scene) {
     return true;
 }
 static bool make_room(bool flat) {
-    if (keep_used < 0) { const char *e = getenv("KH1_N3DS_KEEPUSED"); keep_used = e && atoi(e); }
+    if (keep_used < 0) { const char *e = getenv("KH1_N3DS_KEEPUSED"); keep_used = !e || atoi(e); }
     if (!keep_used) return evict(false);
     return old_goes(3, false) || (flat && (old_goes(1, true) || evict(false)));
 }
@@ -1345,7 +1367,7 @@ bool gpu_frame_begin(bool vsync) {
     last_ok = aimed = false;
     gpu_stats.was_tris = gpu_stats.tris; gpu_stats.was_draws = gpu_stats.draws; /* (a whole picture's) */
     trim_was = gpu_stats.tris + trim_out; /* (what it would have been) */
-    trim_now = gpu_trim && trim_was >= (unsigned)gpu_trim / (eyes ? 2 : 1); /* (each is drawn twice for two eyes) */
+    trim_now = gpu_trim_auto ? trim_wanted(eyes, gpu_stats.tris, trim_was) : gpu_trim && trim_was >= (unsigned)gpu_trim / (eyes ? 2 : 1); /* (each is drawn twice for two eyes) */
     trim_out = 0;
     tp_made = tp_kept_on = 0;
     /* (one or two are a room's loading, with or without this; not at once: the pictures on their way to the chip name its lists) */
@@ -1481,6 +1503,7 @@ static void scissor(const Kf3Draw *d) {
     C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32)(x0 * pw / w), (u32)(y0 * ph / h), (u32)((x1 * pw + w - 1) / w), (u32)((y1 * ph + h - 1) / h));
 }
 
+int gpu_layers = 1; /* KH1_N3DS_LAYERS, a test: 0 depths as they come */
 static void state(const Kf3Draw *d, bool textured) {
     static const GPU_BLENDFACTOR bf[6] = { GPU_ZERO, GPU_ONE, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_DST_ALPHA, GPU_ONE_MINUS_DST_ALPHA };
     static const GPU_TESTFUNC af[8] = { GPU_NEVER, GPU_ALWAYS, GPU_LESS, GPU_LEQUAL, GPU_EQUAL, GPU_GEQUAL, GPU_GREATER, GPU_NOTEQUAL };
@@ -1571,6 +1594,12 @@ static void state(const Kf3Draw *d, bool textured) {
     if (p->stencil == 1 && (!p->blend || (p->fs == 1 && p->fd == 0 && !p->eq))) C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_DST_ALPHA, GPU_ONE_MINUS_DST_ALPHA, GPU_ONE, GPU_ZERO);
     if (off[cur_tgt].flat) C3D_DepthTest(false, GPU_ALWAYS, (GPU_WRITEMASK)(p->mask & 15));
     else C3D_DepthTest(true, p->ztest == 2 ? GPU_GEQUAL : p->ztest == 3 ? GPU_GREATER : p->ztest == 0 ? GPU_NEVER : GPU_ALWAYS, (GPU_WRITEMASK)write);
+    /* What lies flat on something solid (the hearts on the Queen's banner, a mark on a wall) is a tenth of a depth's step nearer or not at all, and the
+     * GS gives it to whoever comes later.  The chip reckons each triangle's depths with 16 bits, so here the wall won in stripes: the solid goes back by a
+     * 4096th of its depth (at 400 a tenth of a unit, Sora is 150 high), what is mixed in stays.  Nothing goes past 1, and half a step keeps the last one */
+    if (!gpu_layers) C3D_DepthMap(true, -1.0f, 0.0f);
+    else if (p->blend && p->ztest == 2) C3D_DepthMap(true, -65535.0f / 65536, 2.5f / 16777216);
+    else C3D_DepthMap(true, -4095.0f / 4096, 0.5f / 16777216);
     if (k->discard) {
         u32 r = (d->u.aref * 255 + 64) / 128;
         if (d->u.aref >= 126 && k->atst != 4 && k->atst != 7) r -= 2; /* "solid or not": what the chip makes of 0x80 may be 252 to 255 */

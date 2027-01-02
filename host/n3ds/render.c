@@ -540,7 +540,8 @@ static u32 beat(void) {
     const unsigned long d = kh1_n3ds_at - was, before = had;
     was = kh1_n3ds_at;
     had = d;
-    return !kh1_n3ds_beats() ? kh1_n3ds_beats_not() : d == 1 && before == 1 ? 1 : 2; /* (one after a three is the game's own unevenness: two and two) */
+    extern volatile int kh1_free_now; /* (sixty.h) */
+    return !kh1_n3ds_beats() ? kh1_n3ds_beats_not() : d == 1 && (before == 1 || kh1_free_now) ? 1 : 2; /* (one after a three is the game's own unevenness: two and two) */
 }
 /* for two eyes: how far off the nearest character is whom the picture shows, by his bones (the map's pieces have their middle anywhere); 0 nobody */
 static f32 nearest(const KH1CmdRec *r, const u8 *ub) {

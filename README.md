@@ -16,9 +16,10 @@ for one, and do not post one, or files made from one, in the issues.
 | | |
 |---|---|
 | Title, menus, saving, rooms, fights, scenes, films, sound | run |
-| Speed | The aim is 30 pictures a second everywhere. Most rooms hold it. Busy places can still dip below it: Traverse Town's First District with a fight in it, the second part of Clayton's fight, Kurt Zisa, and the last rooms of the End of the World. A player has reported drops on Destiny Islands, near the tree house and in the sword fight with Riku |
+| Speed | The aim is 30 pictures a second everywhere. Most rooms hold it. Busy places can still dip below it: Traverse Town's First District with a fight in it, the second part of Clayton's fight, Kurt Zisa, and the last rooms of the End of the World. Large parts of the Deep Jungle dip too, and players have reported drops on Destiny Islands, near the tree house and in the sword fight with Riku |
+| Lower screen | A map of the room with its exits in red and Sora's place on it; *Zoom* shows it larger. Since Beta 4 the port draws it itself, from your own disc: there is nothing to install. Slide over it to turn the camera |
 | Start to finish | Not played through on a console yet. In the emulator the story's bosses have been beaten one by one, each started at its own point of the story, and the scenes after them have played, up to the end of the game |
-| Stereo 3D | Raise the 3D slider on a New 3DS or New 3DS XL. Every picture is then drawn twice, so busy places get slower; with the slider down it costs nothing. Checked in the emulator, eye by eye, not on a real 3D screen yet |
+| Stereo 3D | Raise the 3D slider on a New 3DS or New 3DS XL. Every picture is then drawn twice, so busy places get slower; with the slider down it costs nothing. Since Beta 4 the depth follows the camera and the nearest character; before, play looked flat and close-ups jumped out of the screen (a player's report). We can only check it in the emulator, eye by eye, so reports are welcome |
 | Discs | Kingdom Hearts Final Mix for the PS2 only (Japan, SLPS-25198); the Western and the HD versions do not work. Tested: the English fan patch of 2026-02-26 (ISOMaker). Recognised, not tested: its v2.001, the Japanese original, the Portuguese and the Spanish patch. Since Beta 3.1 the game says so when it does not know a disc, and offers to try an unknown patch; before, the upper screen just stayed black |
 | Known faults | None that stops the game is known. Up to build 54 (Beta 1 is build 53) the game could stand still in the last fight, the World of Chaos: use the newest beta. The load menu opens on the newest save since build 54; that has only been seen in the emulator so far, so look at the slot before you load or save |
 | Consoles | New 3DS, New 3DS XL and New 2DS XL. The old 3DS and 2DS do not work: the game needs the New models' memory and processor |
@@ -78,6 +79,7 @@ This port stands on other people's work:
 - [devkitPro](https://devkitpro.org), libctru and citro3d: the 3DS tools and libraries.
 - [Azahar](https://github.com/azahar-emu/azahar): the emulator the tests run in.
 
+- [PT Serif and PT Sans](https://www.paratype.com/public/) by ParaType: the letters on the lower screen (`host/n3ds/maptext.licence.txt`).
 - KH2FM-new3ds and [MKW-3DS](https://github.com/MiniBandit/MKW-3DS): what they found out about the console's sound and graphics chip.
 
 The code is under the [MIT licence](LICENSE), as the projects it comes from, except `host/n3ds/queue.c` (altered from citro3d, zlib licence, in the

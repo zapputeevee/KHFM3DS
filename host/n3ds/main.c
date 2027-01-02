@@ -168,7 +168,7 @@ static void say(int row, const char *fmt, ...) {
     gfxFlushBuffers();
 }
 
-#define BUILD "Beta 4 test (build 63)" /* on the lower screen, and the log's first line */
+#define BUILD "Beta 4 (build 64)" /* on the lower screen, and the log's first line */
 static void texts(void) { /* the text screen, but for its numbers */
     say(2, " Kingdom Hearts Final Mix 3D\x1b[3;1H " BUILD);
     say(10, " A attack / confirm    B jump / back");
@@ -416,6 +416,7 @@ static s64 behind(void) { return (s64)(svcGetSystemTick() - t_zero) - (s64)now_f
 static bool beat_on = true;
 bool kh1_n3ds_beats(void) { return beat_on && !unpaced && !kh1_n3ds_movie_on(); }
 unsigned kh1_n3ds_beats_not(void) { return !beat_on && !unpaced && !kh1_n3ds_movie_on() ? 3 : 0; }
+#include "sixty.h"
 static void clock_by_screen(s64 late) {
     static unsigned was;
     if (late > 2 * v_ticks) t_zero += (u64)(late - 2 * v_ticks);
@@ -498,6 +499,12 @@ static void report(unsigned long frame) {
                 if (a) printf("kh1-n3ds: pace: of %u pictures %u in time (%.0f%%), to 50 ms %u, 67 ms %u, 100 ms %u, longer %u; the slowest %.0f ms at vblank %lu\n", a, pace.n[0], 100.0 * pace.n[0] / a, pace.n[1], pace.n[2], pace.n[3],
                               pace.n[4], pace.most / 1000.0, pace.at);
         did_say();
+        if (kh1_sixty) {
+            static unsigned was_[5];
+            unsigned q_[5];
+            for (int i_ = 0; i_ < 5; i_++) { q_[i_] = kh1_sixty_steps[i_] - was_[i_]; was_[i_] += q_[i_]; }
+            printf("kh1-n3ds: up to 60: steps of one vblank %u, of two %u, of three %u, of four %u; at the game's own beat %u\n", q_[0], q_[1], q_[2], q_[3], q_[4]);
+        }
                 memset(pace.n, 0, sizeof pace.n);
                 pace.most = 0;
                 {
@@ -536,6 +543,7 @@ static void report(unsigned long frame) {
         { /* the triangles that cannot show (gpu.c trim) */
             extern int gpu_trim;
             extern unsigned gpu_trim_n[8];
+            { extern float gpu_chip_would; extern bool gpu_trim_auto; printf("kh1-n3ds: trim: %s; the last picture whole would take the chip %.1f ms\n", gpu_trim_auto ? "by the chip's time" : "by the count", gpu_chip_would); }
             if (gpu_trim) printf("kh1-n3ds: trim: %u pictures, %u pieces, %u triangles looked at: outside %u, turned away %u, between the pixels %u; no room %u; %.2f ms a picture\n", gpu_trim_n[0], gpu_trim_n[1], gpu_trim_n[2], gpu_trim_n[3], gpu_trim_n[4], gpu_trim_n[5], gpu_trim_n[6], gpu_trim_n[7] / 1000.0 / (gpu_trim_n[0] ? gpu_trim_n[0] : 1));
             { extern unsigned gpu_trim_why[8][2];
               if (gpu_trim) printf("kh1-n3ds: trim: not looked at: small %u/%u, no table %u/%u, too many a picture %u/%u, between two bones %u, alone %u; of %u parts; summed again %u/%u; checked %u, dropped wrongly %u\n", gpu_trim_why[0][0], gpu_trim_why[0][1], gpu_trim_why[1][0], gpu_trim_why[1][1], gpu_trim_why[2][0], gpu_trim_why[2][1], gpu_trim_why[3][0], gpu_trim_why[3][1], gpu_trim_why[5][0], gpu_trim_why[4][0], gpu_trim_why[4][1], gpu_trim_why[6][0], gpu_trim_why[7][0]);
@@ -1595,10 +1603,11 @@ int main(void) {
     heap_less();
     gpu_log = getenv("KH1_N3DS_TEXLOG");
     { extern int gpu_near; extern unsigned gpu_near_kib; if (getenv("KH1_N3DS_NEAR")) gpu_near = atoi(getenv("KH1_N3DS_NEAR")); if (getenv("KH1_N3DS_NEARKB")) gpu_near_kib = (unsigned)atoi(getenv("KH1_N3DS_NEARKB")); }
-    { extern int gpu_trim; if (getenv("KH1_N3DS_TRIM")) gpu_trim = atoi(getenv("KH1_N3DS_TRIM")); }
+    { extern int gpu_trim; extern bool gpu_trim_auto; extern int gpu_chip_as; if (getenv("KH1_N3DS_TRIM")) { gpu_trim = atoi(getenv("KH1_N3DS_TRIM")); gpu_trim_auto = false; } if (getenv("KH1_N3DS_CHIPAS")) gpu_chip_as = atoi(getenv("KH1_N3DS_CHIPAS")); }
     gpu_sums = getenv("KH1_N3DS_SUMS") ? atoi(getenv("KH1_N3DS_SUMS")) : 0;
     { extern int gpu_oldmove; extern unsigned gpu_tex_budget; gpu_oldmove = getenv("KH1_N3DS_OLDMOVE") != NULL; { extern int gpu_body_new, gpu_body_old; gpu_body_new = getenv("KH1_N3DS_BODYNEW") != NULL; gpu_body_old = getenv("KH1_N3DS_BODYOLD") != NULL; } if (getenv("KH1_N3DS_WHOLE")) gpu_whole = atoi(getenv("KH1_N3DS_WHOLE")); if (getenv("KH1_N3DS_FLATROOM")) gpu_flat_room = atoi(getenv("KH1_N3DS_FLATROOM")); { extern int gpu_flat_keep; if (getenv("KH1_N3DS_FLATKEEP")) gpu_flat_keep = atoi(getenv("KH1_N3DS_FLATKEEP")); } if (getenv("KH1_N3DS_TEXBUDGET")) gpu_tex_budget = (unsigned)atoi(getenv("KH1_N3DS_TEXBUDGET")) << 10; }
     { extern int gpu_corners; gpu_corners = getenv("KH1_N3DS_CORNERS") != NULL; }
+    { extern int gpu_layers; if (getenv("KH1_N3DS_LAYERS")) gpu_layers = atoi(getenv("KH1_N3DS_LAYERS")); }
     { extern int gpu_text; if (getenv("KH1_N3DS_TEXT")) gpu_text = atoi(getenv("KH1_N3DS_TEXT")); }
     { extern s32 kh1_big_text; if (getenv("KH1_N3DS_BIGTEXT")) kh1_big_text = atoi(getenv("KH1_N3DS_BIGTEXT")); }
     if (getenv("KH1_N3DS_FAKESTOP")) gpu_fake_stop = (unsigned)atoi(getenv("KH1_N3DS_FAKESTOP"));
@@ -1610,6 +1619,7 @@ int main(void) {
     { extern unsigned long kh1_scene_signal; kh1_scene_signal = getenv("KH1_N3DS_BOSSDEAD") ? strtoul(getenv("KH1_N3DS_BOSSDEAD"), NULL, 10) : 0; }
     unpaced = kh1_vita_pad_script != NULL && !getenv("KH1_N3DS_PACED");
     beat_on = !getenv("KH1_N3DS_BEAT") || atoi(getenv("KH1_N3DS_BEAT"));
+    sixty_start();
     if (beat_on) v_ticks = 4481136;
     t_zero = t_start = t_last = svcGetSystemTick();
     fflush(stdout);
