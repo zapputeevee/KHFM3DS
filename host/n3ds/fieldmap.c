@@ -106,12 +106,18 @@ static bool load(const char *name) { bool ok; fine_there = false; kh1_n3ds_card(
  * two rooms: a tenth to half a second of what the drawing leaves over, once a room */
 #include "roommap.h"
 #include "roomnames.h"
+#if __has_include("maptext_own.h") /* letters of one's own, which are not in the repository (tools/n3ds/minimap/lettering.py) */
+#include "maptext_own.h"
+#else
 #include "maptext.h"
+#endif
 #include "mapframe.h"
-static int words(const char *s, const MapLetter *l, const u8 *pts, int x, int y, u16 colour, bool show) { /* from x, standing on y; how long it is */
+static int words(const char *s, const MapLine *m, u16 colour, bool show) { /* how long it is */
+    const u8 *pts = m->points;
+    const int x = m->x, y = m->y;
     int at = x * 4;
     for (; *s; s++) {
-        const MapLetter *c = &l[(u8)*s == 0x7F ? 95 : (u8)*s - 32];
+        const MapLetter *c = &m->l[(u8)*s == 0x7F ? 95 : (u8)*s - 32];
         if (show) for (int v = 0; v < c->h; v++) for (int u = 0; u < c->w; u++) {
             const int i = v * c->w + u, X = (at >> 2) + c->left + u, Y = y + c->top + v;
             const u32 a = pts[c->at + (i >> 1)] >> ((i & 1) * 4) & 15;
@@ -128,13 +134,23 @@ static void around(const RoomName *r) { /* the header with the names, the bar be
     const u16 *q = map_frame;
     unsigned n = 0;
     for (; q < map_frame + sizeof map_frame / sizeof *map_frame; q += 2) for (unsigned i = 0; i < q[0]; i++, n++) fm.pixels[n < TOP * W ? n : n + (END - TOP) * W] = q[1];
-    words("Sora", map_word, map_word_points, 25, 227, 0xFF9A, true);
-    words("Zoom", map_low, map_low_points, 246, 227, 0xFF9A, true);
+    words("Sora", &map_sora, 0xFF9A, true);
+    words("Zoom", &map_zoom, 0xFF9A, true);
     if (!r) return;
-    words(room_worlds[r->world], map_world, map_world_points, 13, 15, 0xF64F, true);
-    if (words(r->name, map_big, map_big_points, 0, 0, 0, false) <= 296) words(r->name, map_big, map_big_points, 12, 39, 0xFF9A, true);
-    else if (words(r->name, map_mid, map_mid_points, 0, 0, 0, false) <= 296) words(r->name, map_mid, map_mid_points, 12, 38, 0xFF9A, true);
-    else words(r->name, map_low, map_low_points, 12, 37, 0xFF9A, true);
+    words(room_worlds[r->world], &map_world, 0xF64F, true);
+    for (unsigned i = 0; i < sizeof map_names / sizeof *map_names; i++) if (words(r->name, &map_names[i], 0, false) <= 296) { words(r->name, &map_names[i], 0xFF9A, true); return; }
+    { /* "Homecoming (Boss) - Destroyed Islands": in two, at its dash or its bracket */
+        char a[64];
+        const char *c, *cut = NULL, *on = NULL;
+        for (c = r->name; (c = strstr(c, " - ")); c += 3) { cut = c; on = c + 3; }
+        if (!cut) for (c = r->name; (c = strstr(c, " (")); c += 2) { cut = c; on = c + 1; }
+        if (!cut && (cut = strrchr(r->name, ' '))) on = cut + 1;
+        if (!cut || cut - r->name >= (int)sizeof a) { words(r->name, &map_two[0], 0xFF9A, true); return; }
+        memcpy(a, r->name, cut - r->name);
+        a[cut - r->name] = 0;
+        words(a, &map_two[0], 0xFF9A, true);
+        words(on, &map_two[1], 0xFF9A, true);
+    }
 }
 typedef struct { s16 v[4], x; u8 act, y; float z; u32 kind; } Face; /* a piece of the room's collision */
 static u32 hash(const u8 *p, size_t n, u32 h);

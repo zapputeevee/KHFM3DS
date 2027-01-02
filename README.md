@@ -115,7 +115,9 @@ This port stands on other people's work:
 - [devkitPro](https://devkitpro.org), libctru and citro3d: the 3DS tools and libraries.
 - [Azahar](https://github.com/azahar-emu/azahar): the emulator the tests run in.
 
-- [PT Serif and PT Sans](https://www.paratype.com/public/) by ParaType: the letters on the lower screen (`host/n3ds/maptext.licence.txt`).
+- [KH System](https://fontstruct.com/fontstructions/show/1356607) by Victor La: the letters on the lower screen of the file you install (FontStruct Non-Commercial
+  License). They are not in this repository, because that licence does not allow passing the font on.
+- [PT Serif and PT Sans](https://www.paratype.com/public/) by ParaType: the letters there in a build of your own (`host/n3ds/maptext.licence.txt`).
 - KH2FM-new3ds and [MKW-3DS](https://github.com/MiniBandit/MKW-3DS): what they found out about the console's sound and graphics chip.
 
 The code is under the [MIT licence](LICENSE), as the projects it comes from, except `host/n3ds/queue.c` (altered from citro3d, zlib licence, in the

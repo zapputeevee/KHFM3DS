@@ -1,3 +1,10 @@
+The released kh1-3ds.cia shows letters of another font on the lower screen, KH System by Victor La
+(https://fontstruct.com/fontstructions/show/1356607, FontStruct Non-Commercial License 1.0), as pictures of letters.  They
+are not in this repository: the licence lets a program show them, but not pass the font on.  To have them in a build of
+your own, get the font there and run
+    python3 -I tools/n3ds/minimap/lettering.py kh-system.otf host/n3ds/maptext_own.h "KH System by Victor La"
+Without that file the letters are these:
+
 host/n3ds/maptext.h holds letters drawn from the fonts PT Serif Bold Italic and PT Sans Bold of ParaType:
 
 Copyright © 2010 ParaType Ltd. All rights reserved.

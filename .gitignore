@@ -79,3 +79,6 @@ stuck.txt
 *.dmp
 *.zip
 kh1-arm
+# letters of a font that may be in the program but not be passed on (tools/n3ds/minimap/lettering.py)
+/host/n3ds/maptext_own.h
+*.otf
